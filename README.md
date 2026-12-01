@@ -79,6 +79,9 @@ python3 -m pytest test --labaz=build/dev/labaz
 They need `pytest`, `requests`, `boto3`, `google-cloud-storage` and the
 `openssl` command.
 
+The S3 facade is also checked with the AWS SDK's own integration tests, see
+[test/aws-sdk-cpp](test/aws-sdk-cpp/README.md).
+
 ## Layout
 
 | Path | What |

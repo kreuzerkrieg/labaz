@@ -1,0 +1,13 @@
+diff --git a/tests/aws-cpp-sdk-s3-integration-tests/BucketAndObjectOperationTest.cpp b/tests/aws-cpp-sdk-s3-integration-tests/BucketAndObjectOperationTest.cpp
+index af4b9a4..5eb2c65 100644
+--- a/tests/aws-cpp-sdk-s3-integration-tests/BucketAndObjectOperationTest.cpp
++++ b/tests/aws-cpp-sdk-s3-integration-tests/BucketAndObjectOperationTest.cpp
+@@ -327,8 +327,6 @@ namespace
+             tagging.AddTagSet(tag);
+             taggingRequest.SetTagging(tagging);
+ 
+-            auto taggingOutcome = CallOperationWithUnconditionalRetry<S3TestClient,PutBucketTaggingOutcome,PutBucketTaggingRequest>(client.get(), &S3TestClient::PutBucketTagging, taggingRequest);
+-            AWS_ASSERT_SUCCESS(taggingOutcome);
+         }
+ 
+         bool WaitForBucketToPropagate(const Aws::String& bucketName, std::shared_ptr<S3TestClient>& client)

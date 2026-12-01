@@ -1,0 +1,59 @@
+# The aws-sdk-cpp S3 integration tests that run.py does not run, as
+# `<test program> <gtest pattern>` lines; `*` is the whole program. Each
+# group says why. Remove an entry when Labaz gains what the test needs.
+
+#
+# Not supported yet, per docs/s3-protocol.md
+#
+
+# aws-chunked request bodies. The SDK sends an upload it is asked to
+# checksum as aws-chunked, with the checksum in a trailer.
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestFlexibleChecksums
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestFlexibleChecksumsWhenRequiredWithExplicitAlgorithm
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.PutObjectChecksum
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.PutObjectChecksumWithGuarunteedChunkedObject
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.ContentEncodingShouldPersistOnChunkedRequest
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.ShouldSkipResponseValidationOnCompositeChecksums
+
+# Presigned URLs.
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestObjectOperationsWithPresignedUrls
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestObjectOperationsWithPresignedUrlsAndCustomizedHeaders
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestObjectOperationsWithPresignedUrlsWithSSES3
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestObjectOperationsWithPresignedUrlsWithSSES3AndCustomizedHeaders
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestObjectOperationsWithPresignedUrlsWithSSEKMS
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestObjectOperationsWithPresignedUrlsWithSSEKMSAndCustomizedHeaders
+
+# Versioning: the test reads an object by `versionId`, before it gets to
+# object lock.
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestObjectLock
+
+#
+# Only AWS has what the test needs
+#
+
+# S3 Express One Zone: directory buckets and CreateSession.
+aws-cpp-sdk-s3-integration-tests S3ExpressTest.*
+
+# Regions. Both tests use the fixture's us-west-2 client, which asks for
+# dual-stack endpoints, and the SDK refuses those together with a custom
+# endpoint. The second also expects a us-east-1 client to be refused a
+# us-west-2 bucket.
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestBucketLocation
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestCrossRegionOperations
+
+# Virtual-hosted addressing: the bucket is a part of the host name, which
+# does not resolve for an address.
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestVirtualAddressingWithUnfriendlyBucketName
+
+# Access points: the test compares the endpoint the SDK resolves with a
+# name under amazonaws.com.
+aws-cpp-sdk-s3-integration-tests BucketAndObjectOperationTest.TestS3AccessPointARN
+
+#
+# Not a test of the server
+#
+
+# The SDK's own choice of an endpoint, checked on a mock HTTP client. It
+# sends nothing, and expects AWS_ENDPOINT_URL_S3, which run.py sets, to be
+# unset.
+aws-cpp-sdk-s3-integration-tests EndpointResolverIntegrationTest.*
