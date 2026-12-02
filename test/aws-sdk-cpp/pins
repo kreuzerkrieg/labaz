@@ -7,5 +7,5 @@ AWS_SDK_CPP_VERSION=1.11.942
 # What build.sh made of the above, as published: where the archives are, and
 # the checksum of each architecture's.
 ARCHIVE_URL=https://github.com/kreuzerkrieg/labaz/releases/download/aws-sdk-cpp-tests-1.11.942-trial2
-ARCHIVE_SHA256_x86_64=270eada37555bce5cdd75cb60490ced2dc1dee7061ab78c19c310e257013cd14
-ARCHIVE_SHA256_aarch64=85cf329fd2cac57694f5c300ffef3088386e32de0a37add57459a464a7876d3a
+ARCHIVE_SHA256_x86_64=5ef34d4cba3e248ee1505c5458328987136f7a320ec35167d3e4c9baf6844f0e
+ARCHIVE_SHA256_aarch64=7b4754f8b157ebf7d397ada29ef939317ff4dc6d6ae52dec433ea9ce7f93a6e0
