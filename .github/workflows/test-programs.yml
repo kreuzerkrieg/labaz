@@ -3,13 +3,12 @@
 #
 # Builds the test programs of one of the suites under test/ that are compiled
 # ahead of time, with the suite's build.sh, and publishes the x86-64 and the
-# aarch64 archive as assets of a release of this repository. Started by hand,
-# on the branch whose test/<suite>/pins names what to build.
+# aarch64 archive as a new release of this repository. Started by hand.
 #
-# The release is the one the last component of ARCHIVE_URL in that pins file
-# names. An archive that is already published is not replaced, because a pins
-# file somewhere has its checksum: to publish other programs, name another
-# release in ARCHIVE_URL.
+# It builds the project's latest release, or, if the project has none, the
+# head of its default branch, unless told a tag, branch or commit. It does not
+# read test/<suite>/pins: its summary has the lines to put there, in a pull
+# request, to take the new archives.
 
 name: test-programs
 
@@ -23,6 +22,10 @@ on:
         options:
           - aws-sdk-cpp
           - google-cloud-cpp
+      version:
+        description: Tag, branch or commit of the suite's project (empty for its latest release)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -31,7 +34,65 @@ env:
   SUITE: ${{ inputs.suite }}
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    outputs:
+      variable: ${{ steps.resolve.outputs.variable }}
+      value: ${{ steps.resolve.outputs.value }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      release: ${{ steps.resolve.outputs.release }}
+    steps:
+      # What each suite's build.sh builds from: the project, and the variable
+      # of its pins that names the source.
+      - id: resolve
+        run: |
+          case "$SUITE" in
+              aws-sdk-cpp) project=aws/aws-sdk-cpp; variable=AWS_SDK_CPP_VERSION;;
+              google-cloud-cpp) project=googleapis/google-cloud-cpp; variable=GOOGLE_CLOUD_CPP_COMMIT;;
+          esac
+
+          version=$VERSION
+          # releases/latest is the newest release that is not a draft or a
+          # prerelease, and 404 when there is none.
+          if [ -z "$version" ] && ! version=$(gh api "repos/$project/releases/latest" --jq .tag_name 2> error); then
+              cat error >&2
+              grep -q 'HTTP 404' error
+              version=$(gh api "repos/$project" --jq .default_branch)
+          fi
+          commit=$(gh api "repos/$project/commits/$version" --jq .sha)
+          tag=
+          if gh api "repos/$project/git/ref/tags/$version" > /dev/null 2>&1; then
+              tag=$version
+          fi
+
+          # aws-sdk-cpp's build.sh clones a branch or tag by name;
+          # google-cloud-cpp's downloads a commit.
+          case "$variable" in
+              AWS_SDK_CPP_VERSION)
+                  if [ "${commit#"$version"}" != "$commit" ]; then
+                      echo "test/$SUITE/build.sh builds a tag or a branch, not a commit" >&2
+                      exit 1
+                  fi
+                  value=$version;;
+              *) value=$commit;;
+          esac
+
+          release=$SUITE-tests-${tag:-${commit:0:12}}-$(date -u +%Y%m%d-%H%M)
+          echo "$project $version is $commit; publishing $release"
+          {
+              echo "variable=$variable"
+              echo "value=$value"
+              echo "commit=$commit"
+              echo "tag=$tag"
+              echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
+
   build:
+    needs: resolve
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
@@ -40,14 +101,22 @@ jobs:
     # runs them in.
     container: docker.io/scylladb/scylla-toolchain:fedora-44-20261015
     timeout-minutes: 60
+    env:
+      VARIABLE: ${{ needs.resolve.outputs.variable }}
+      VALUE: ${{ needs.resolve.outputs.value }}
     steps:
       - uses: actions/checkout@v4
 
+      # build.sh builds what pins names, so this checkout's pins names what
+      # was resolved.
+      - name: Build
+        run: |
+          grep -q "^$VARIABLE=" test/"$SUITE"/pins
+          sed -i "s|^$VARIABLE=.*|$VARIABLE=$VALUE|" test/"$SUITE"/pins
+          test/"$SUITE"/build.sh "$RUNNER_TEMP/work" archives
+
       # The archive goes under the workspace: in a container job the
       # runner.temp that upload-artifact would get is the host's path.
-      - name: Build
-        run: test/"$SUITE"/build.sh "$RUNNER_TEMP/work" archives
-
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.suite }}-${{ runner.arch }}
@@ -55,34 +124,46 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      VARIABLE: ${{ needs.resolve.outputs.variable }}
+      VALUE: ${{ needs.resolve.outputs.value }}
+      COMMIT: ${{ needs.resolve.outputs.commit }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      RELEASE: ${{ needs.resolve.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/download-artifact@v4
         with:
           path: archives
           merge-multiple: true
 
+      # A branch can move between the two builds.
+      - name: Check the archives
+        run: |
+          for archive in archives/*.tar.zst; do
+              built=$(tar --zstd -xOf "$archive" --wildcards './*_COMMIT')
+              if [ "$built" != "$COMMIT" ]; then
+                  echo "$archive is of $built, not $COMMIT" >&2
+                  exit 1
+              fi
+          done
+
       - name: Publish
         run: |
-          . test/"$SUITE"/pins
-          release=${ARCHIVE_URL##*/}
-          if ! gh release view "$release" > /dev/null 2>&1; then
-              gh release create "$release" --target "$GITHUB_SHA" --title "$release" \
-                  --notes "The test programs of test/$SUITE, built by its build.sh at $GITHUB_SHA."
-          fi
-          gh release upload "$release" archives/*.tar.zst
+          gh release create "$RELEASE" archives/*.tar.zst --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "$RELEASE" \
+              --notes "The test programs of test/$SUITE, built by its build.sh at $GITHUB_SHA from $COMMIT${TAG:+ ($TAG)}."
 
-          # What test/<suite>/pins has to say for fetch.sh to take these.
+          # What test/<suite>/pins has to say to take these.
           {
               echo '```'
-              echo "ARCHIVE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$release"
+              [ -z "$TAG" ] || [ "$VALUE" = "$TAG" ] || echo "# $TAG"
+              echo "$VARIABLE=$VALUE"
+              echo "ARCHIVE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE"
               for archive in archives/*.tar.zst; do
                   arch=${archive##*-tests-}
                   echo "ARCHIVE_SHA256_${arch%.tar.zst}=$(sha256sum "$archive" | cut -d' ' -f1)"
