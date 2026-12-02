@@ -37,3 +37,36 @@ jobs:
         run: |
           cmake --preset dev
           ninja -C build/dev check
+
+  # aws-sdk-cpp's S3 integration tests, but for test/aws-sdk-cpp/exclusions.txt.
+  aws-sdk-cpp:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: docker.io/scylladb/scylla-toolchain:fedora-44-20261015
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: dnf install -y pugixml-devel
+
+      - name: Build
+        run: |
+          cmake --preset dev
+          ninja -C build/dev labaz
+
+      - name: Test
+        run: |
+          test/aws-sdk-cpp/fetch.sh "$RUNNER_TEMP/tests"
+          test/aws-sdk-cpp/run.py --labaz build/dev/labaz --tests "$RUNNER_TEMP/tests" --output "$RUNNER_TEMP/output"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: aws-sdk-cpp-logs-${{ runner.arch }}
+          path: ${{ runner.temp }}/output
