@@ -22,7 +22,10 @@ set -e
 s3_port=${LABAZ_S3_PORT-7070}
 gcs_port=${LABAZ_GCS_PORT-4443}
 
+# A test server shares the machine with what it serves, and its data is not
+# meant to outlive a crash, so it neither busy-polls nor syncs files.
 set -- --smp "${LABAZ_SMP:-1}" -m "${LABAZ_MEMORY:-1G}" --overprovisioned \
+    --unsafe-bypass-fsync 1 \
     --data-dir /var/lib/labaz --listen-address 0.0.0.0 "$@"
 if [ -n "$s3_port" ]; then
     set -- "$@" --facade "s3:http=$s3_port"
