@@ -1,0 +1,91 @@
+# Copyright (C) 2026 The Labaz Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds the test programs of one of the suites under test/ that are compiled
+# ahead of time, with the suite's build.sh, and publishes the x86-64 and the
+# aarch64 archive as assets of a release of this repository. Started by hand,
+# on the branch whose test/<suite>/pins names what to build.
+#
+# The release is the one the last component of ARCHIVE_URL in that pins file
+# names. An archive that is already published is not replaced, because a pins
+# file somewhere has its checksum: to publish other programs, name another
+# release in ARCHIVE_URL.
+
+name: test-programs
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: The directory under test/ whose programs to build
+        type: choice
+        required: true
+        options:
+          - aws-sdk-cpp
+          - google-cloud-cpp
+
+permissions:
+  contents: read
+
+env:
+  SUITE: ${{ inputs.suite }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    # The programs link this image's libraries, so it is the one test.yml
+    # runs them in.
+    container: docker.io/scylladb/scylla-toolchain:fedora-44-20261015
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The archive goes under the workspace: in a container job the
+      # runner.temp that upload-artifact would get is the host's path.
+      - name: Build
+        run: test/"$SUITE"/build.sh "$RUNNER_TEMP/work" archives
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.suite }}-${{ runner.arch }}
+          path: archives/*.tar.zst
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+
+      - name: Publish
+        run: |
+          . test/"$SUITE"/pins
+          release=${ARCHIVE_URL##*/}
+          if ! gh release view "$release" > /dev/null 2>&1; then
+              gh release create "$release" --target "$GITHUB_SHA" --title "$release" \
+                  --notes "The test programs of test/$SUITE, built by its build.sh at $GITHUB_SHA."
+          fi
+          gh release upload "$release" archives/*.tar.zst
+
+          # What test/<suite>/pins has to say for fetch.sh to take these.
+          {
+              echo '```'
+              echo "ARCHIVE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$release"
+              for archive in archives/*.tar.zst; do
+                  arch=${archive##*-tests-}
+                  echo "ARCHIVE_SHA256_${arch%.tar.zst}=$(sha256sum "$archive" | cut -d' ' -f1)"
+              done
+              echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
