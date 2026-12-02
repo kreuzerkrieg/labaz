@@ -26,12 +26,19 @@
 // its source's files on the source's shard. Sessions live in the memory of
 // the shard that opened them: in-progress uploads do not survive a restart,
 // committed objects do.
+//
+// The directory names say nothing about the keys, so every shard keeps the
+// keys of the objects it owns in memory, in order. A listing asks all shards
+// for the keys that follow its cursor, and reads the metas of those only.
+// The keys are read from the metas at start.
 
 #include "potato/potato_storage.hh"
 
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <iterator>
+#include <ranges>
 #include <set>
 #include <system_error>
 #include <unordered_map>
@@ -429,6 +436,9 @@ class potato_storage final : public storage {
     // meanwhile. Objects of a shard are served by that shard only, so its
     // locks cover them.
     object_locks _locks;
+    // The keys of the shard's objects, by bucket. A key is added once its
+    // meta is written, and removed once the meta is.
+    std::unordered_map<sstring, std::set<sstring>> _keys;
 
     future<lock_hold> hold_lock(bool write, std::string_view op, const sstring& bucket, const sstring& key) {
         sstring what;
@@ -473,6 +483,7 @@ public:
             }
             co_await make_directory(staging_dir().native());
             plog.info("Storing data in {}", _root.native());
+            co_await index_objects();
         }
     }
 
@@ -673,6 +684,7 @@ public:
         auto m = co_await load_meta(bucket, key);
         auto dir = object_dir(bucket, key);
         co_await remove_file((dir / meta_name).native());
+        unindex(bucket, key);
         co_await recursive_remove_directory(dir / m.data_dir.c_str());
         co_await remove_if_empty(dir);
     }
@@ -696,38 +708,29 @@ public:
     future<listing> list_objects(sstring bucket, sstring prefix, sstring start_after, unsigned max_keys) override {
         validate_bucket_name(bucket);
         co_await check_bucket(bucket);
-        // Object directories are named by hashes, so every object's meta is
-        // read to learn its key.
-        std::vector<sstring> dirs;
-        auto d = co_await open_directory(bucket_dir(bucket).native());
-        co_await d.list_directory([&dirs] (directory_entry de) {
-            if (de.type == directory_entry_type::directory) {
-                dirs.push_back(de.name);
-            }
-            return make_ready_future();
-        }).done();
-        co_await d.close();
-
         listing ret;
-        co_await max_concurrent_for_each(dirs, list_concurrency, [&] (const sstring& name) -> future<> {
-            auto path = bucket_dir(bucket) / name.c_str() / meta_name;
-            auto f = co_await coroutine::as_future(util::read_entire_file_contiguous(path));
-            if (f.failed()) {
-                auto ep = f.get_exception();
-                if (is_enoent(ep)) {
-                    co_return; // no committed version, or deleted meanwhile
+        auto after = std::move(start_after);
+        while (true) {
+            size_t want = max_keys - ret.objects.size();
+            auto keys = co_await indexed_keys(bucket, prefix, after, want + 1);
+            bool more = keys.size() > want;
+            keys.resize(std::min(keys.size(), want));
+            std::vector<std::optional<object_meta>> metas(keys.size());
+            co_await max_concurrent_for_each(std::views::iota(size_t(0), keys.size()), list_concurrency, [&] (size_t i) -> future<> {
+                metas[i] = co_await try_load_meta(bucket, keys[i]);
+            });
+            for (auto& m : metas) {
+                if (m) { // not deleted meanwhile
+                    ret.objects.push_back(std::move(m->info));
                 }
-                std::rethrow_exception(ep);
             }
-            auto info = deserialize(f.get()).info;
-            if (info.key > start_after && info.key.starts_with(prefix)) {
-                ret.objects.push_back(std::move(info));
+            if (!more || ret.objects.size() == max_keys) {
+                ret.truncated = more;
+                co_return ret;
             }
-        });
-        std::ranges::sort(ret.objects, {}, &object_info::key);
-        ret.truncated = ret.objects.size() > max_keys;
-        ret.objects.resize(std::min<size_t>(ret.objects.size(), max_keys));
-        co_return ret;
+            // Fill in for the deleted ones with the keys that follow.
+            after = keys.back();
+        }
     }
 
 private:
@@ -841,6 +844,91 @@ private:
                 }
             }
         }
+    }
+
+    // Fills the shards' key sets from the metas on disk.
+    future<> index_objects() {
+        std::vector<std::vector<std::pair<sstring, sstring>>> owned(this_smp_shard_count());
+        auto buckets = co_await list_buckets();
+        for (auto& bucket : buckets) {
+            std::vector<sstring> dirs;
+            auto d = co_await open_directory(bucket_dir(bucket).native());
+            co_await d.list_directory([&dirs] (directory_entry de) {
+                if (de.type == directory_entry_type::directory) {
+                    dirs.push_back(de.name);
+                }
+                return make_ready_future();
+            }).done();
+            co_await d.close();
+            co_await max_concurrent_for_each(dirs, list_concurrency, [&] (const sstring& name) -> future<> {
+                auto f = co_await coroutine::as_future(util::read_entire_file_contiguous(bucket_dir(bucket) / name.c_str() / meta_name));
+                if (f.failed()) {
+                    auto ep = f.get_exception();
+                    if (is_enoent(ep)) {
+                        co_return; // sessions only
+                    }
+                    std::rethrow_exception(ep);
+                }
+                auto key = deserialize(f.get()).info.key;
+                owned[owner_of(bucket, key)].emplace_back(bucket, std::move(key));
+            });
+        }
+        size_t count = 0;
+        for (unsigned shard = 0; shard < this_smp_shard_count(); shard++) {
+            count += owned[shard].size();
+            co_await invoke_on(shard, [keys = std::move(owned[shard])] (storage& s) {
+                auto& self = static_cast<potato_storage&>(s);
+                for (auto& [bucket, key] : keys) {
+                    self._keys[bucket].insert(key);
+                }
+            });
+        }
+        plog.info("Found {} objects in {} buckets", count, buckets.size());
+    }
+
+    void unindex(const sstring& bucket, const sstring& key) {
+        auto it = _keys.find(bucket);
+        if (it != _keys.end()) {
+            it->second.erase(key);
+            if (it->second.empty()) {
+                _keys.erase(it);
+            }
+        }
+    }
+
+    // Up to `n` of the shard's keys of the bucket that start with the prefix
+    // and follow `after`, in order.
+    std::vector<sstring> owned_keys(const sstring& bucket, const sstring& prefix, const sstring& after, size_t n) const {
+        std::vector<sstring> ret;
+        auto b = _keys.find(bucket);
+        if (b == _keys.end()) {
+            return ret;
+        }
+        auto& keys = b->second;
+        for (auto it = after < prefix ? keys.lower_bound(prefix) : keys.upper_bound(after);
+                it != keys.end() && ret.size() < n && it->starts_with(prefix); ++it) {
+            ret.push_back(*it);
+        }
+        return ret;
+    }
+
+    // The same as owned_keys(), of all shards.
+    future<std::vector<sstring>> indexed_keys(sstring bucket, sstring prefix, sstring after, size_t n) {
+        std::vector<std::vector<sstring>> found(this_smp_shard_count());
+        co_await parallel_for_each(std::views::iota(0u, this_smp_shard_count()), [&] (unsigned shard) {
+            return invoke_on(shard, [=] (storage& s) {
+                return static_cast<const potato_storage&>(s).owned_keys(bucket, prefix, after, n);
+            }).then([&found, shard] (std::vector<sstring> keys) {
+                found[shard] = std::move(keys);
+            });
+        });
+        std::vector<sstring> ret;
+        for (auto& keys : found) {
+            std::ranges::move(keys, std::back_inserter(ret));
+        }
+        std::ranges::sort(ret);
+        ret.resize(std::min(ret.size(), n));
+        co_return ret;
     }
 
     future<> check_bucket(std::string_view bucket) {
@@ -976,6 +1064,7 @@ private:
         m.info.mtime = clock_type::now();
         m.info.attrs = st.attrs;
         co_await write_meta(dir, m);
+        _keys[st.bucket].insert(st.key);
 
         if (old) {
             co_await recursive_remove_directory(dir / old->data_dir.c_str());

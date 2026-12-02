@@ -68,7 +68,18 @@ def test_heads_and_listing(objects):
     for c in clients(url):
         for key, data in objs.items():
             assert int(c.head("bkt", key).headers["X-Labaz-Size"]) == len(data)
-        assert sorted(c.list_keys("bkt")) == sorted(objs)
+        check_listing(c, objs)
+
+
+def check_listing(c, objs):
+    """The keys are spread over the shards, and listings merge them."""
+    keys = sorted(objs, key=lambda k: k.encode())
+    dir_keys = [k for k in keys if k.startswith("dir/")]
+    for page in [1, 3, 1000]:
+        assert c.list_keys("bkt", page=page) == keys
+        assert c.list_keys("bkt", prefix="dir/", page=page) == dir_keys
+    assert c.list_keys("bkt", prefix="dir/obj-1") == [k for k in keys if k.startswith("dir/obj-1")]
+    assert c.list_keys("bkt", prefix="nothing/") == []
 
 
 def test_deletes(objects):
@@ -83,6 +94,7 @@ def test_deletes(objects):
                 expect_error("no_such_key", 404, c.read, "bkt", key)
             else:
                 assert c.read("bkt", key) == objs[key]
+        check_listing(c, {k: objs[k] for i, k in enumerate(keys) if i % 2})
 
 
 def test_sessions(objects):
@@ -129,6 +141,7 @@ def test_restart_with_other_shard_count(run_labaz, tmp_path):
     for c in clients(url):
         for key, data in objs.items():
             assert c.read("bkt", key) == data
+        check_listing(c, objs)
 
 
 def shard_of(bucket: str, key: str, shards: int) -> int:

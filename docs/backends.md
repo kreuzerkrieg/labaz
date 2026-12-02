@@ -68,7 +68,10 @@ Limitations, by design:
 - No crash safety: a crash in the middle of a commit or a delete can leave
   stray files. Nothing is synced beyond what the file streams do.
 - Keys ending with `/` are refused (as by the storage API in general).
-- Listing reads the meta of every object in the bucket, whatever the prefix.
+- The keys of all objects are kept in memory, each shard holding those of
+  the objects it owns, read from the metas at start. A listing merges the
+  shards' keys that follow its cursor and reads only the metas of the page
+  it returns.
 - Deleting a bucket checks for emptiness without excluding concurrent
   writes into it.
 - Committed sessions are remembered in memory (for idempotent commit
