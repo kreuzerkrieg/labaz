@@ -62,8 +62,8 @@ volume. Environment variables configure it: `LABAZ_S3_PORT` and
 For now the image is built in ScyllaDB's toolchain image
 (`docker.io/scylladb/scylla-toolchain`), which has Seastar's build
 dependencies; `--build-arg BUILDER=<image>` picks another. Pushes to `master`
-and of `v*` tags build the image on GitHub and publish it as
-`ghcr.io/<owner>/labaz:latest` and `ghcr.io/<owner>/labaz:<tag>`
+and of `v*` tags build the image on GitHub, for x86-64 and aarch64, and
+publish it as `ghcr.io/<owner>/labaz:latest` and `ghcr.io/<owner>/labaz:<tag>`
 (`.github/workflows/container.yml`).
 
 ## Testing
