@@ -1,0 +1,14 @@
+# What build.sh builds the test programs from, and the archives of them that
+# fetch.sh downloads. Sourced by both.
+
+# v3.14.2
+GOOGLE_CLOUD_CPP_COMMIT=39804ce158aa11f84b375f8eabd84c6e8ce791e8
+# The version google-cloud-cpp's own CI builds its tests with; Fedora has no
+# package of it.
+OPENTELEMETRY_CPP_VERSION=1.28.0
+
+# What build.sh made of the above, as published: where the archives are, and
+# the checksum of each architecture's.
+ARCHIVE_URL=https://github.com/kreuzerkrieg/labaz/releases/download/google-cloud-cpp-tests-3.14.2
+ARCHIVE_SHA256_x86_64=593245791b6c5400c098ebf4d844f70a1b3ae52bf9db0faca280642686aeaa86
+ARCHIVE_SHA256_aarch64=1bcf29d0dbbed56ec9d8c39a79bb4d668add248367555a79ab4e8ecbeb5eca9f

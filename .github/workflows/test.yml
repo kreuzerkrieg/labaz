@@ -37,3 +37,38 @@ jobs:
         run: |
           cmake --preset dev
           ninja -C build/dev check
+
+  # google-cloud-cpp's storage integration tests against the gcs facade; see
+  # test/google-cloud-cpp/README.md.
+  google-cloud-cpp:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: docker.io/scylladb/scylla-toolchain:fedora-44-20261015
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The last five are what the prebuilt test programs link and unpack with.
+      - name: Install dependencies
+        run: dnf install -y pugixml-devel abseil-cpp gtest gmock libcurl google-crc32c zstd
+
+      - name: Build
+        run: |
+          cmake --preset dev
+          ninja -C build/dev labaz
+
+      - name: Test
+        run: |
+          test/google-cloud-cpp/fetch.sh "$RUNNER_TEMP/tests"
+          test/google-cloud-cpp/run.py --labaz build/dev/labaz --tests "$RUNNER_TEMP/tests" --output "$RUNNER_TEMP/output"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: google-cloud-cpp-logs-${{ matrix.runner }}
+          path: ${{ runner.temp }}/output
