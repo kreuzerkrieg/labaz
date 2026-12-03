@@ -9,6 +9,6 @@ OPENTELEMETRY_CPP_VERSION=1.28.0
 
 # What build.sh made of the above, as published: where the archives are, and
 # the checksum of each architecture's.
-ARCHIVE_URL=https://github.com/kreuzerkrieg/labaz/releases/download/google-cloud-cpp-tests-3.14.2
-ARCHIVE_SHA256_x86_64=593245791b6c5400c098ebf4d844f70a1b3ae52bf9db0faca280642686aeaa86
-ARCHIVE_SHA256_aarch64=1bcf29d0dbbed56ec9d8c39a79bb4d668add248367555a79ab4e8ecbeb5eca9f
+ARCHIVE_URL=https://github.com/xemul/labaz/releases/download/google-cloud-cpp-tests-v3.14.2-20261203-0755
+ARCHIVE_SHA256_x86_64=09dbf676447cd74345b8dbf3ca64dcfba2b40115ddb90e3862d2a77aad34915c
+ARCHIVE_SHA256_aarch64=882859f521a5a4e6891c257e449f06f9aeb4326a9b3b8ac924d7ef1ce9d530a9
