@@ -448,10 +448,6 @@ test_s3.py test_non_multipart_sse_c_get_part
 # `response-*` overrides.
 test_s3.py test_object_raw_response_headers
 
-# A FULL_OBJECT checksum of a multipart upload with CRC32 or CRC32C.
-test_s3.py test_multipart_use_cksum_helper_crc32
-test_s3.py test_multipart_use_cksum_helper_crc32c
-
 #
 # Where docs/s3-protocol.md says Labaz differs from S3
 #
@@ -496,6 +492,8 @@ test_s3.py test_object_checksum_md5
 #
 
 # GetObjectAttributes.
+test_s3.py test_multipart_use_cksum_helper_crc32
+test_s3.py test_multipart_use_cksum_helper_crc32c
 test_s3.py test_multipart_use_cksum_helper_sha256
 test_s3.py test_multipart_use_cksum_helper_crc64nvme
 test_s3.py test_multipart_use_cksum_helper_sha1
