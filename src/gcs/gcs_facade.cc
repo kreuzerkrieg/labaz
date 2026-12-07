@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <memory>
 #include <random>
 #include <ranges>
 
@@ -18,6 +19,8 @@
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+
+#include <re2/re2.h>
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/as_future.hh>
@@ -186,6 +189,90 @@ static void reject_query_params(const request& req, std::initializer_list<std::s
             throw not_implemented(fmt::format("The '{}' parameter", p));
         }
     }
+}
+
+// Translates `p` from `i` into an RE2 pattern, up to its end or, inside
+// braces, up to the `,` or `}` that ends the alternative.
+static std::string glob_regex(std::string_view p, size_t& i, bool nested) {
+    std::string re;
+    auto bad = [p] { return invalid(fmt::format("Invalid matchGlob: {}", p)); };
+    // Escapes the ASCII punctuation; other bytes, those of UTF-8 sequences
+    // too, stand for themselves.
+    auto literal = [] (std::string& re, char c) {
+        if (static_cast<unsigned char>(c) < 0x80 && !std::isalnum(static_cast<unsigned char>(c))) {
+            re += '\\';
+        }
+        re += c;
+    };
+    while (i < p.size() && !(nested && (p[i] == ',' || p[i] == '}'))) {
+        auto rest = p.substr(i);
+        if (rest.starts_with("**/")) {
+            re += "(?:.*/)?";
+            i += 3;
+        } else if (rest.starts_with("**")) {
+            re += ".*";
+            i += 2;
+        } else if (rest[0] == '*') {
+            re += "[^/]*";
+            i++;
+        } else if (rest[0] == '?') {
+            re += "[^/]";
+            i++;
+        } else if (rest[0] == '[') {
+            // A ] right after the [ or [! is a member.
+            size_t open = rest.starts_with("[!") ? 2 : 1;
+            auto close = rest.find(']', open + 1);
+            if (close == std::string_view::npos) {
+                throw bad();
+            }
+            auto set = rest.substr(open, close - open);
+            re += open == 2 ? "[^" : "[";
+            for (size_t j = 0; j < set.size(); j++) {
+                literal(re, set[j]);
+                if (j + 2 < set.size() && set[j + 1] == '-') {
+                    re += '-';
+                    literal(re, set[j + 2]);
+                    j += 2;
+                }
+            }
+            re += ']';
+            i += close + 1;
+        } else if (rest[0] == '{') {
+            re += "(?:";
+            i++;
+            do {
+                re += glob_regex(p, i, true);
+                if (i == p.size()) {
+                    throw bad();
+                }
+                if (p[i] == ',') {
+                    re += '|';
+                }
+            } while (p[i++] == ',');
+            re += ')';
+        } else {
+            literal(re, rest[0]);
+            i++;
+        }
+    }
+    return re;
+}
+
+// A matchGlob, compiled once for all the names a listing tests: `*` is any
+// characters but `/`, `**` any characters (and `**/` also no directory), `?`
+// a character but `/`, `[...]` and `[!...]` a character of a set, and
+// `{a,b}` either of the patterns.
+static std::shared_ptr<const re2::RE2> compile_glob(std::string_view p) {
+    size_t i = 0;
+    auto pattern = glob_regex(p, i, false);
+    re2::RE2::Options options;
+    options.set_dot_nl(true);
+    options.set_log_errors(false);
+    auto re = std::make_shared<const re2::RE2>(pattern, options);
+    if (!re->ok()) {
+        throw invalid(fmt::format("Invalid matchGlob: {}", p));
+    }
+    return re;
 }
 
 // The scheme and host the client reached the server at, for links back.
@@ -847,7 +934,6 @@ private:
     // Objects
 
     future<std::unique_ptr<reply>> list_objects(request& req, std::unique_ptr<reply> rep) {
-        reject_query_params(req, {"endOffset", "matchGlob"});
         for (auto flag : {"versions", "includeTrailingDelimiter", "includeFoldersAsPrefixes", "softDeleted"}) {
             if (req.get_query_param(flag) == "true") {
                 throw not_implemented(fmt::format("The '{}' parameter", flag));
@@ -873,6 +959,12 @@ private:
         } else if (req.has_query_param("startOffset")) {
             lr.after = req.get_query_param("startOffset");
             lr.inclusive = true;
+        }
+        lr.before = req.get_query_param("endOffset");
+        if (req.has_query_param("matchGlob")) {
+            lr.filter = [re = compile_glob(req.get_query_param("matchGlob"))] (std::string_view name) {
+                return re2::RE2::FullMatch(name, *re);
+            };
         }
 
         auto res = co_await list_delimited(_storage, lr);
