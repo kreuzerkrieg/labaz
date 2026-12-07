@@ -869,11 +869,11 @@ def test_put_tagging_checksum(s3_url, s3):
 
 @pytest.fixture
 def auth_url(run_labaz) -> str:
-    """A server that wants requests signed with one of two keys, for
-    us-east-1."""
+    """A server that wants requests signed with one of two keys, or with a
+    key of temporary credentials and its session token, for us-east-1."""
     port = free_port()
     run_labaz(["--facade", f"s3:http={port}", "--s3-key", S3_KEY, "--s3-key", "other:se/cr+et",
-               "--s3-region", "us-east-1"])
+               "--s3-key", "temp:te/mp+secret:to/ken+=", "--s3-region", "us-east-1"])
     url = f"http://127.0.0.1:{port}"
     s3_client(url).create_bucket(Bucket="bkt")
     return url
@@ -883,10 +883,11 @@ def error_of(r: requests.Response) -> tuple[int, str]:
     return r.status_code, ET.fromstring(r.content).find("Code").text
 
 
-def auth_client(url: str, key: str = "labaz", secret: str = "labaz", region: str = "us-east-1", **config):
+def auth_client(url: str, key: str = "labaz", secret: str = "labaz", region: str = "us-east-1", token: str = None,
+                **config):
     cfg = {"s3": {"addressing_style": "path"}, "retries": {"total_max_attempts": 1}} | config
     return boto3.client("s3", endpoint_url=url, aws_access_key_id=key, aws_secret_access_key=secret,
-                        region_name=region, config=Config(**cfg))
+                        aws_session_token=token, region_name=region, config=Config(**cfg))
 
 
 def after_signing(c, operation: str, change):
@@ -954,6 +955,16 @@ def test_auth_failures(auth_url):
     expect_error("SignatureDoesNotMatch", 403, c.list_objects_v2, Bucket="bkt", Prefix="a")
 
 
+def test_auth_session_token(auth_url):
+    """A key of temporary credentials works with its session token only."""
+    c = auth_client(auth_url, "temp", "te/mp+secret", token="to/ken+=")
+    c.put_object(Bucket="bkt", Key="k", Body=b"data")
+    assert c.get_object(Bucket="bkt", Key="k")["Body"].read() == b"data"
+    expect_error("InvalidAccessKeyId", 403, auth_client(auth_url, "temp", "te/mp+secret").list_buckets)
+    expect_error("InvalidToken", 400, auth_client(auth_url, "temp", "te/mp+secret", token="nope").list_buckets)
+    expect_error("InvalidToken", 400, auth_client(auth_url, token="to/ken+=").list_buckets)
+
+
 def now_amz() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
@@ -981,8 +992,6 @@ def authorization(credential: str) -> str:
       "x-amz-content-sha256": "nope"}, (400, "InvalidArgument")),
     ({"Authorization": authorization(f"labaz/{now_amz()[:8]}/us-east-1/s3/aws4_request"), "x-amz-date": now_amz(),
       "x-amz-content-sha256": "STREAMING-UNSIGNED-PAYLOAD-TRAILER"}, (501, "NotImplemented")),
-    ({"Authorization": authorization("labaz/20260101/us-east-1/s3/aws4_request"), "x-amz-security-token": "t"},
-     (501, "NotImplemented")),
 ])
 def test_auth_bad_requests(auth_url, headers, error):
     assert error_of(requests.get(f"{auth_url}/bkt", headers=headers)) == error
