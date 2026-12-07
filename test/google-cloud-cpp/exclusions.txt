@@ -87,8 +87,6 @@ unified_credentials_integration_test *
 
 # Pub/Sub notifications.
 notification_integration_test *
-# `fields`: partial responses.
-bucket_integration_test BucketIntegrationTest.GetMetadataFields
 # Preconditions on reading a bucket.
 bucket_integration_test BucketIntegrationTest.GetMetadataIfMetagenerationNotMatchFailure
 # Checking the project ID.
