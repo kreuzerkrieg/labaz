@@ -267,6 +267,9 @@ static sstring serialize(const object_meta& m) {
         str(to_string(alg));
     }
     w.EndArray();
+    if (m.info.attrs.full_object_checksums) {
+        w.Key("full_object_checksums"); w.Bool(true);
+    }
     w.Key("parts");
     w.StartArray();
     for (auto& p : m.info.parts) {
@@ -326,6 +329,9 @@ static object_meta deserialize(std::string_view s) {
     }
     for (auto& a : d["checksums"].GetArray()) {
         m.info.attrs.checksums.insert(algorithm(str(a)));
+    }
+    if (auto it = d.FindMember("full_object_checksums"); it != d.MemberEnd()) {
+        m.info.attrs.full_object_checksums = it->value.GetBool();
     }
     for (auto& p : d["parts"].GetArray()) {
         part_info part{p["number"].GetUint(), p["size"].GetUint64(), {}};

@@ -67,6 +67,10 @@ struct object_attrs {
     object_tags tags;
     // Computed for every part.
     std::set<checksum_algorithm> checksums;
+    // Whether the client wants the checksums of an object uploaded in parts
+    // to be of all its data rather than of its parts' checksums, as S3's
+    // FULL_OBJECT checksum type does; the storage only keeps it.
+    bool full_object_checksums = false;
 };
 
 struct part_info {
