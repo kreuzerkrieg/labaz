@@ -320,6 +320,21 @@ def test_multipart_checksum(s3, alg):
     assert (h[arg], h["ChecksumType"]) == (expected, type)
 
 
+@pytest.mark.parametrize("alg", ["crc32", "crc32c"])
+def test_multipart_full_object_checksum(s3, alg):
+    """A CRC32 or CRC32C upload asked to be FULL_OBJECT has the CRC of all
+    its data, which CompleteMultipartUpload checks if it is given."""
+    parts = [os.urandom(PART_SIZE), os.urandom(1000)]
+    arg, expected = f"Checksum{alg.upper()}", b64(digest(alg, b"".join(parts)))
+    u, listed = upload(s3, "k", parts, ChecksumAlgorithm=alg.upper(), ChecksumType="FULL_OBJECT")
+    assert s3.list_parts(Bucket="bkt", Key="k", UploadId=u)["ChecksumType"] == "FULL_OBJECT"
+    expect_error("BadDigest", 400, complete, s3, "k", u, listed, **{arg: b64(digest(alg, b"x"))})
+    r = complete(s3, "k", u, listed, **{arg: expected})
+    assert (r[arg], r["ChecksumType"]) == (expected, "FULL_OBJECT")
+    h = s3.head_object(Bucket="bkt", Key="k", ChecksumMode="ENABLED")
+    assert (h[arg], h["ChecksumType"]) == (expected, "FULL_OBJECT")
+
+
 @pytest.mark.parametrize("alg, type", [("SHA256", "FULL_OBJECT"), ("CRC64NVME", "COMPOSITE")])
 def test_multipart_invalid_checksum_type(s3, alg, type):
     expect_error("InvalidRequest", 400, s3.create_multipart_upload, Bucket="bkt", Key="k",
@@ -1057,7 +1072,6 @@ def test_error_reply(s3_url, s3):
     ("PUT", "/bkt/k", {"If-None-Match": '"x"'}),
     ("PUT", "/bkt/k", {"x-amz-content-sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"}),
     ("PUT", "/bkt/k", {"Content-Encoding": "aws-chunked"}),
-    ("POST", "/bkt/k?uploads", {"x-amz-checksum-algorithm": "CRC32", "x-amz-checksum-type": "FULL_OBJECT"}),
     ("GET", "/bkt?uploads", {}),
     ("GET", "/bkt/k?versionId=1", {}),
     ("GET", "/bkt?versioning", {}),
