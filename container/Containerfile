@@ -13,7 +13,7 @@ ARG BUILDER=docker.io/scylladb/scylla-toolchain:fedora-44-20261015
 
 FROM ${BUILDER} AS build
 
-RUN dnf install -y pugixml-devel && dnf clean all
+RUN dnf install -y pugixml-devel re2-devel && dnf clean all
 
 COPY . /src
 WORKDIR /src

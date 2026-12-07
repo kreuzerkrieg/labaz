@@ -30,7 +30,7 @@ jobs:
       # too old for the tests, and boto3 needs awscrt for CRC32C and CRC64NVME.
       - name: Install dependencies
         run: |
-          dnf install -y pugixml-devel
+          dnf install -y pugixml-devel re2-devel
           python3 -m pip install 'boto3[crt]' google-cloud-storage
 
       - name: Build and test
@@ -55,7 +55,7 @@ jobs:
 
       # The last five are what the prebuilt test programs link and unpack with.
       - name: Install dependencies
-        run: dnf install -y pugixml-devel abseil-cpp gtest gmock libcurl google-crc32c zstd
+        run: dnf install -y pugixml-devel re2-devel abseil-cpp gtest gmock libcurl google-crc32c zstd
 
       - name: Build
         run: |
@@ -88,7 +88,7 @@ jobs:
           submodules: recursive
 
       - name: Install dependencies
-        run: dnf install -y pugixml-devel
+        run: dnf install -y pugixml-devel re2-devel
 
       - name: Build
         run: |
@@ -122,7 +122,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          dnf install -y pugixml-devel
+          dnf install -y pugixml-devel re2-devel
           python3 -m pip install -r test/s3-tests/requirements.txt
 
       - name: Build

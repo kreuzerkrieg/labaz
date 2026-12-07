@@ -83,8 +83,17 @@ A delete takes `generation`, which must be the current one (`notFound`
 otherwise), and `ifGenerationMatch` (`412` when it does not hold).
 
 Listing supports `prefix`, `delimiter` (`prefixes`), `maxResults` (up to
-1000), `pageToken` and `startOffset`. Names are listed in byte order. `items`
-and `prefixes` are left out when empty, as GCS does.
+1000), `pageToken`, `startOffset`, `endOffset` and `matchGlob`. Names are
+listed in byte order. `items` and `prefixes` are left out when empty, as GCS
+does.
+
+- `endOffset` lists no name from it on.
+- `matchGlob` lists only the names it matches, before they are rolled up
+  into `prefixes`: `*` is any characters but `/`, `**` any characters,
+  `**/` also no directory, `?` one character but `/`, `[abc]`, `[a-c]` and
+  `[!abc]` one character of a set or not, and `{a,b}` either pattern. An
+  unclosed `[` or `{`, or a range that ends before it starts, is
+  `invalid`.
 
 ## Uploads
 
@@ -171,9 +180,9 @@ whole batch with `invalid`.
 
 - Authentication.
 - Checksums given with a copy.
-- Patching objects or buckets, object versions, ACLs, `endOffset`,
-  `matchGlob` and `versions` in listings, and the preconditions other than
-  `ifGenerationMatch` on deletes and uploads.
+- Patching objects or buckets, object versions, ACLs, `versions` in
+  listings, and the preconditions other than `ifGenerationMatch` on deletes
+  and uploads.
 - The MD5 of a resumable upload of more than one chunk.
 - Stored system metadata: `contentType` and the like are ignored.
 - The XML API.
