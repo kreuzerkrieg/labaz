@@ -574,10 +574,10 @@ static checksum_algorithm upload_algorithm(const std::set<checksum_algorithm>& a
 
 // Whether a multipart upload's checksum of the algorithm is COMPOSITE (a
 // checksum of its parts' ones) rather than FULL_OBJECT (of all its data).
-// Only S3's default type of each algorithm is supported: COMPOSITE, but
-// for CRC64NVME, which can only be FULL_OBJECT.
-static bool is_composite(checksum_algorithm alg) {
-    return alg != checksum_algorithm::crc64nvme;
+// CRC64NVME can only be FULL_OBJECT, CRC32 and CRC32C are COMPOSITE unless
+// the upload asked for FULL_OBJECT, and the others can only be COMPOSITE.
+static bool is_composite(checksum_algorithm alg, bool full_object) {
+    return alg != checksum_algorithm::crc64nvme && !full_object;
 }
 
 // The name of an algorithm in x-amz-checksum-algorithm and XML elements.
@@ -597,7 +597,7 @@ struct s3_checksum {
 
 static std::optional<s3_checksum> object_checksum(const object_info& info) {
     auto alg = upload_algorithm(info.attrs.checksums);
-    if (info.upload == upload_kind::multipart && is_composite(alg)) {
+    if (info.upload == upload_kind::multipart && is_composite(alg, info.attrs.full_object_checksums)) {
         auto sum = composite_checksum(info, alg);
         if (!sum) {
             return std::nullopt;
@@ -1734,10 +1734,8 @@ private:
             if (type != "COMPOSITE" && type != "FULL_OBJECT") {
                 throw invalid_request("Value for x-amz-checksum-type header is invalid.");
             }
-            if ((type == "COMPOSITE") != is_composite(*alg)) {
-                if (*alg == checksum_algorithm::crc32 || *alg == checksum_algorithm::crc32c) {
-                    throw not_implemented(fmt::format("The {} checksum type of {}", type, algorithm_name(*alg)));
-                }
+            attrs.full_object_checksums = type == "FULL_OBJECT" && is_crc(*alg);
+            if ((type == "COMPOSITE") != is_composite(*alg, attrs.full_object_checksums)) {
                 throw invalid_request(fmt::format("The {} checksum type cannot be used with the {} checksum algorithm.",
                                                   type, algorithm_name(*alg)));
             }
@@ -1745,10 +1743,11 @@ private:
 
         auto bucket = bucket_param(req);
         auto key = key_param(req);
+        bool full_object = attrs.full_object_checksums;
         auto id = co_await _storage.open_session(bucket, key, std::move(attrs));
         if (alg) {
             rep->add_header("x-amz-checksum-algorithm", algorithm_name(*alg));
-            rep->add_header("x-amz-checksum-type", is_composite(*alg) ? "COMPOSITE" : "FULL_OBJECT");
+            rep->add_header("x-amz-checksum-type", is_composite(*alg, full_object) ? "COMPOSITE" : "FULL_OBJECT");
         }
         xml_writer w;
         w.root("InitiateMultipartUploadResult");
@@ -2005,7 +2004,7 @@ private:
         w.open("Owner").element("ID", owner_id).element("DisplayName", owner_id).close("Owner");
         w.element("StorageClass", "STANDARD");
         w.element("ChecksumAlgorithm", algorithm_name(alg));
-        w.element("ChecksumType", is_composite(alg) ? "COMPOSITE" : "FULL_OBJECT");
+        w.element("ChecksumType", is_composite(alg, session.attrs.full_object_checksums) ? "COMPOSITE" : "FULL_OBJECT");
         w.close("ListPartsResult");
         co_return xml_reply(std::move(rep), w);
     }
