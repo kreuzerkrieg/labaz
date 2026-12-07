@@ -280,9 +280,20 @@ def test_copy_to(gcs):
     dst = gcs.bucket("bkt").copy_blob(src, gcs.bucket("bkt"), "dst")
     assert (dst.name, dst.metadata, dst.download_as_bytes()) == ("dst", {"m": "v"}, b"data")
     gcs.create_bucket("other")
-    with pytest.raises(gexc.GoogleAPICallError) as e:
-        gcs.bucket("bkt").copy_blob(src, gcs.bucket("other"), "dst")
-    assert e.value.code == 501
+    dst = gcs.bucket("bkt").copy_blob(src, gcs.bucket("other"), "dst")
+    assert (dst.bucket.name, dst.metadata, dst.download_as_bytes()) == ("other", {"m": "v"}, b"data")
+    assert gcs.bucket("bkt").get_blob("src").download_as_bytes() == b"data"
+    with pytest.raises(gexc.NotFound):
+        gcs.bucket("bkt").copy_blob(src, gcs.bucket("nosuch"), "dst")
+
+
+def test_rewrite_to_another_bucket(gcs):
+    src = gcs.bucket("bkt").blob("src")
+    src.upload_from_string(b"data")
+    gcs.create_bucket("other")
+    dst = gcs.bucket("other").blob("dst")
+    dst.rewrite(src)
+    assert gcs.bucket("other").get_blob("dst").download_as_bytes() == b"data"
 
 
 def test_copy_conditions(gcs):

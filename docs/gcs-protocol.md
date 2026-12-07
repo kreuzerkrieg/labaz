@@ -117,8 +117,7 @@ resource. `DELETE` on the session URI cancels the upload with `499`.
 
 ## Copies
 
-`rewriteTo` and `copyTo` copy an object of the same bucket; another bucket
-fails with `notImplemented`.
+`rewriteTo` and `copyTo` copy an object into any bucket.
 
 - The copy takes the `metadata` of the request's object resource, or else
   the source's. Its checksums are those of the data, so a copy of a
@@ -141,7 +140,7 @@ combined from the sources', and no MD5.
 
 ## Not supported yet
 
-- `moveTo`, and copying to another bucket.
+- `moveTo`.
 - Authentication.
 - Checksums given with a copy.
 - Patching objects or buckets, object versions, ACLs, `endOffset`,
