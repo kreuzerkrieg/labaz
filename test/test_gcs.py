@@ -267,6 +267,63 @@ def test_resumable_precondition(gcs):
     assert gcs.bucket("bkt").blob("k").download_as_bytes() == b"old"
 
 
+def resumable_session(gcs_url, **resource) -> str:
+    r = requests.post(f"{gcs_url}/upload/storage/v1/b/bkt/o", params={"uploadType": "resumable", "name": "k"},
+                      json=resource)
+    assert r.status_code == 200
+    return r.headers["Location"]
+
+
+@pytest.mark.parametrize("resource, goog_hash, chunks, error", [
+    ({"crc32c": "data"}, None, 2, None),
+    ({"md5Hash": "data"}, None, 1, None),
+    ({}, "crc32c=data,md5=data", 1, None),
+    ({}, "crc32c=data", 2, None),
+    ({"crc32c": "other"}, None, 2, (400, "invalid")),
+    ({}, "md5=other", 1, (400, "invalid")),
+    ({"crc32c": "data"}, "crc32c=other", 1, (400, "invalid")),
+    ({}, "md5=data", 2, (501, "notImplemented")),
+])
+def test_resumable_checksums(gcs_url, gcs, resource, goog_hash, chunks, error):
+    """The checksums of the object resource that started the upload, and of
+    the X-Goog-Hash of the request that completes it, are checked before the
+    object is made; a failed check ends the upload."""
+    data = os.urandom(CHUNK + 100)
+    sums = {"md5": b64(digest("md5", data)), "crc32c": b64(digest("crc32c", data))}
+    wrong = {"md5": b64(digest("md5", b"x")), "crc32c": b64(digest("crc32c", b"x"))}
+
+    def value(alg, which):
+        return sums[alg] if which == "data" else wrong[alg]
+    url = resumable_session(gcs_url, **{m: value("md5" if m == "md5Hash" else m, w) for m, w in resource.items()})
+    headers = {}
+    if goog_hash:
+        headers["X-Goog-Hash"] = ",".join(f"{a}={value(a, w)}" for a, w in (h.split("=") for h in goog_hash.split(",")))
+    if chunks == 2:
+        assert put(url, f"bytes 0-{CHUNK - 1}/*", data[:CHUNK]).status_code == 308
+        r = requests.put(url, data=data[CHUNK:], headers=headers | {"Content-Range": f"bytes {CHUNK}-{len(data) - 1}/{len(data)}"})
+    else:
+        r = requests.put(url, data=data, headers=headers | {"Content-Range": f"bytes 0-{len(data) - 1}/{len(data)}"})
+    if error:
+        assert error_of(r) == error
+        assert error_of(put(url, "bytes */*")) == (404, "notFound")
+        assert gcs.bucket("bkt").get_blob("k") is None
+    else:
+        assert r.status_code == 200
+        assert gcs.bucket("bkt").blob("k").download_as_bytes() == data
+
+
+def test_resumable_checksums_client(gcs):
+    blob = gcs.bucket("bkt").blob("k", chunk_size=CHUNK)
+    blob.crc32c = b64(digest("crc32c", b"other"))
+    with pytest.raises(gexc.BadRequest):
+        blob.upload_from_string(os.urandom(RESUMABLE), checksum=None)
+    data = os.urandom(RESUMABLE)
+    blob = gcs.bucket("bkt").blob("k", chunk_size=CHUNK)
+    blob.crc32c = b64(digest("crc32c", data))
+    blob.upload_from_string(data, checksum=None)
+    assert gcs.bucket("bkt").blob("k").download_as_bytes() == data
+
+
 def test_bad_upload_type(gcs_url, gcs):
     r = requests.post(f"{gcs_url}/upload/storage/v1/b/bkt/o", params={"uploadType": "nope", "name": "k"}, data=b"x")
     assert error_of(r) == (400, "invalid")
@@ -504,7 +561,6 @@ def test_batch_errors(gcs_url, gcs, content_type, body):
     ("GET", "/storage/v1/b/bkt/o", {"versions": "true"}, None),
     ("GET", "/storage/v1/b/bkt/o", {"matchGlob": "*"}, None),
     ("DELETE", "/storage/v1/b/bkt/o/k", {"ifGenerationNotMatch": "1"}, None),
-    ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "resumable", "name": "k"}, {"md5Hash": "AAAAAAAAAAAAAAAAAAAAAA=="}),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "kmsKeyName": "x"}, None),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "ifGenerationNotMatch": "1"}, None),
 ])
