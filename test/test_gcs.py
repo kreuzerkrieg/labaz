@@ -332,6 +332,30 @@ def test_copy_conditions(gcs):
         gcs.bucket("bkt").blob("dst").rewrite(gcs.bucket("bkt").blob("nope"))
 
 
+def test_move(gcs):
+    src = gcs.bucket("bkt").blob("src")
+    src.metadata = {"m": "v"}
+    src.upload_from_string(b"data")
+    dst = gcs.bucket("bkt").move_blob(src, "dst", if_source_generation_match=src.generation, if_generation_match=0)
+    assert (dst.name, dst.metadata, dst.download_as_bytes()) == ("dst", {"m": "v"}, b"data")
+    assert gcs.bucket("bkt").get_blob("src") is None
+    with pytest.raises(gexc.NotFound):
+        gcs.bucket("bkt").move_blob(src, "other")
+    with pytest.raises(gexc.BadRequest):
+        gcs.bucket("bkt").move_blob(dst, "dst")
+
+
+def test_move_conditions(gcs):
+    src = gcs.bucket("bkt").blob("src")
+    src.upload_from_string(b"data")
+    gcs.bucket("bkt").blob("dst").upload_from_string(b"old")
+    for conditions in [{"if_source_generation_match": src.generation + 1}, {"if_generation_match": 0}]:
+        with pytest.raises(gexc.PreconditionFailed):
+            gcs.bucket("bkt").move_blob(src, "dst", **conditions)
+    assert gcs.bucket("bkt").get_blob("src").download_as_bytes() == b"data"
+    assert gcs.bucket("bkt").get_blob("dst").download_as_bytes() == b"old"
+
+
 def test_rewrite_token(gcs_url, gcs):
     gcs.bucket("bkt").blob("src").upload_from_string(b"data")
     r = requests.post(f"{gcs_url}/storage/v1/b/bkt/o/src/rewriteTo/b/bkt/o/dst", params={"rewriteToken": "x"}, json={})

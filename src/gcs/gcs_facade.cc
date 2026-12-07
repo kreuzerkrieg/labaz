@@ -553,6 +553,7 @@ public:
         r.add(&object_rule("/storage/v1/b", &gcs_facade::copy_object)->add_str("/copyTo/b").add_param("dbucket", false)
               .add_str("/o").add_param("dobject", false), POST);
         r.add(&object_rule("/storage/v1/b", &gcs_facade::compose_object)->add_str("/compose"), POST);
+        r.add(&object_rule("/storage/v1/b", &gcs_facade::move_object)->add_str("/moveTo/o").add_param("dobject", false), POST);
 
         r.add(&bucket_rule("/upload/storage/v1/b", &gcs_facade::insert_object)->add_str("/o"), POST);
         r.add(&bucket_rule("/upload/storage/v1/b", &gcs_facade::upload_chunk)->add_str("/o"), PUT);
@@ -820,7 +821,7 @@ private:
         if (req.has_query_param("rewriteToken")) {
             throw invalid("Invalid rewriteToken");
         }
-        auto [bucket, info] = co_await copy(req);
+        auto [bucket, info, src_generation] = co_await copy(req);
         co_return json_reply(std::move(rep), [&] (json_writer& w) {
             w.StartObject();
             field(w, "kind", "storage#rewriteResponse");
@@ -833,19 +834,48 @@ private:
     }
 
     future<std::unique_ptr<reply>> copy_object(request& req, std::unique_ptr<reply> rep) {
-        auto [bucket, info] = co_await copy(req);
+        auto [bucket, info, src_generation] = co_await copy(req);
         co_return json_reply(std::move(rep), [&] (json_writer& w) { write_object(w, req, bucket, info); });
     }
 
-    // Copies {bucket}/o/{object} to {dbucket}/o/{dobject}, a new object of
-    // the source's data and, unless the request's resource has some, its
-    // metadata. The copy is of the source's version that the conditions
-    // hold for, and is made again if the source changes meanwhile.
-    future<std::pair<sstring, object_info>> copy(request& req) {
+    // A copy within the bucket, and a delete of the version of the source
+    // that was copied. Unlike GCS's, the move is not atomic: a reader can
+    // see both objects in between, and a source written meanwhile stays.
+    future<std::unique_ptr<reply>> move_object(request& req, std::unique_ptr<reply> rep) {
+        if (req.get_path_param("object") == req.get_path_param("dobject")) {
+            throw invalid("The source and destination object names must be different");
+        }
+        auto [bucket, info, src_generation] = co_await copy(req);
+        auto f = co_await coroutine::as_future(_storage.delete_object(bucket, object_param(req), precondition{src_generation}));
+        if (f.failed()) {
+            auto e = f.get_exception();
+            if (!is_storage_error(e, errc::precondition_failed) && !is_storage_error(e, errc::no_such_key)) {
+                std::rethrow_exception(e);
+            }
+        }
+        co_return json_reply(std::move(rep), [&] (json_writer& w) { write_object(w, req, bucket, info); });
+    }
+
+    struct copy_result {
+        sstring bucket;
+        object_info info;
+        // Of the source's version that was copied.
+        uint64_t src_generation;
+    };
+
+    // Copies {bucket}/o/{object} to {dbucket}/o/{dobject}, or to {dobject}
+    // of the bucket without a {dbucket}, a new object of the source's data
+    // and, unless the request's resource has some, its metadata. The copy
+    // is of the source's version that the conditions hold for, and is made
+    // again if the source changes meanwhile.
+    future<copy_result> copy(request& req) {
         reject_query_params(req, {"destinationKmsKeyName", "destinationPredefinedAcl"});
         auto bucket = bucket_param(req);
         auto src = object_param(req);
         auto dst_bucket = req.get_path_param("dbucket");
+        if (dst_bucket.empty()) {
+            dst_bucket = bucket;
+        }
         auto dst = req.get_path_param("dobject");
         check_object_name(dst);
         auto pre = write_precondition(req);
@@ -863,7 +893,8 @@ private:
             try {
                 co_await _storage.copy_part(dst_bucket, dst, id, 1, bucket, src, std::nullopt, precondition{src_info.generation});
                 copied = true;
-                co_return std::pair(dst_bucket, co_await _storage.commit_session(dst_bucket, dst, id, {1}, pre, upload_kind::single));
+                auto info = co_await _storage.commit_session(dst_bucket, dst, id, {1}, pre, upload_kind::single);
+                co_return copy_result{dst_bucket, std::move(info), src_info.generation};
             } catch (...) {
                 ex = std::current_exception();
             }

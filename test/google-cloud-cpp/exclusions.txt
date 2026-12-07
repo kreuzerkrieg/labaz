@@ -68,9 +68,6 @@ object_resumable_parallel_upload_integration_test ObjectResumableParallelUploadI
 object_resumable_write_integration_test ObjectResumableWriteIntegrationTest.WriteWithContentType
 object_rewrite_integration_test ObjectRewriteIntegrationTest.Copy
 
-# moveTo.
-object_integration_test ObjectIntegrationTest.MoveObject
-
 # Object names that end with `/`.
 object_integration_test ObjectIntegrationTest.ListObjectsIncludeTrailingDelimiter
 

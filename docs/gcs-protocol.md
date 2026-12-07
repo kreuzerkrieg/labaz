@@ -50,6 +50,7 @@ and the epoch as `timeCreated`: the storage does not keep any of them.
 | rewrite | `POST /storage/v1/b/{bucket}/o/{object}/rewriteTo/b/{bucket}/o/{object}` | see below |
 | copy | `POST /storage/v1/b/{bucket}/o/{object}/copyTo/b/{bucket}/o/{object}` | see below |
 | compose | `POST /storage/v1/b/{bucket}/o/{object}/compose` | see below |
+| move | `POST /storage/v1/b/{bucket}/o/{object}/moveTo/o/{object}` | see below |
 
 Object names are a single URL-encoded path segment (`a%2Fb`). They are up to
 1024 bytes, may not be `.` or `..` or contain line breaks, as GCS's rules
@@ -134,6 +135,12 @@ resource. `DELETE` on the session URI cancels the upload with `499`.
 - `rewriteTo` copies all at once: its reply is `done`, with the resource,
   and has no `rewriteToken`. A request with one is `invalid`.
 
+`moveTo` renames an object within its bucket: it copies the object as
+`rewriteTo` does, with the same conditions, and deletes the version of the
+source it copied. The source and destination names must differ
+(`invalid`). Unlike GCS's, the move is not atomic: a reader can see both
+objects in between, and a source written meanwhile stays.
+
 `compose` makes a composite object of up to 32 objects of the bucket, in
 order; a source may be listed more than once, and may be the destination.
 A source's `generation` other than its current one gives `notFound`, and its
@@ -143,7 +150,6 @@ combined from the sources', and no MD5.
 
 ## Not supported yet
 
-- `moveTo`.
 - Authentication.
 - Checksums given with a copy.
 - Patching objects or buckets, object versions, ACLs, `endOffset`,
