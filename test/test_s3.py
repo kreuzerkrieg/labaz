@@ -468,6 +468,21 @@ def test_copy_onto_itself_needs_replace(s3):
     assert (h["Metadata"], s3.get_object(Bucket="bkt", Key="k")["Body"].read()) == ({}, b"x")
 
 
+def test_copy_from_another_bucket(s3):
+    """The source can be in another bucket, with the same key too, which
+    needs no REPLACE then."""
+    s3.create_bucket(Bucket="src")
+    s3.put_object(Bucket="src", Key="k", Body=b"data", Metadata={"m": "v"}, Tagging="t=1")
+    s3.copy_object(Bucket="bkt", Key="k", CopySource={"Bucket": "src", "Key": "k"})
+    h = s3.head_object(Bucket="bkt", Key="k")
+    assert (h["Metadata"], h["ETag"]) == ({"m": "v"}, md5_etag(b"data"))
+    assert s3.get_object_tagging(Bucket="bkt", Key="k")["TagSet"] == [{"Key": "t", "Value": "1"}]
+    assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"data"
+    assert s3.get_object(Bucket="src", Key="k")["Body"].read() == b"data"
+    expect_error("NoSuchKey", 404, s3.copy_object, Bucket="bkt", Key="k", CopySource={"Bucket": "src", "Key": "no"})
+    expect_error("NoSuchBucket", 404, s3.copy_object, Bucket="bkt", Key="k", CopySource={"Bucket": "nosuch", "Key": "k"})
+
+
 @pytest.mark.parametrize("conditions, ok", [
     ({"CopySourceIfMatch": "{etag}"}, True),
     ({"CopySourceIfMatch": '"other"'}, False),
@@ -549,6 +564,19 @@ def test_upload_part_copy(s3):
     assert (r2["ETag"], r2["ChecksumSHA256"]) == (md5_etag(data[1:4]), b64(digest("sha256", data[1:4])))
     r = complete(s3, "dst", u, [{"PartNumber": 1, "ETag": r1["ETag"]}, {"PartNumber": 2, "ETag": r2["ETag"]}])
     assert (r["ETag"], r["ChecksumSHA256"]) == (multipart_etag([data, data[1:4]]), composite("sha256", [data, data[1:4]]))
+    assert s3.get_object(Bucket="bkt", Key="dst")["Body"].read() == data + data[1:4]
+
+
+def test_upload_part_copy_from_another_bucket(s3):
+    s3.create_bucket(Bucket="src")
+    data = os.urandom(PART_SIZE)
+    s3.put_object(Bucket="src", Key="src", Body=data)
+    u = s3.create_multipart_upload(Bucket="bkt", Key="dst")["UploadId"]
+    r1 = s3.upload_part_copy(Bucket="bkt", Key="dst", UploadId=u, PartNumber=1,
+                             CopySource={"Bucket": "src", "Key": "src"})["CopyPartResult"]
+    r2 = s3.upload_part_copy(Bucket="bkt", Key="dst", UploadId=u, PartNumber=2, CopySourceRange="bytes=1-3",
+                             CopySource={"Bucket": "src", "Key": "src"})["CopyPartResult"]
+    complete(s3, "dst", u, [{"PartNumber": 1, "ETag": r1["ETag"]}, {"PartNumber": 2, "ETag": r2["ETag"]}])
     assert s3.get_object(Bucket="bkt", Key="dst")["Body"].read() == data + data[1:4]
 
 
@@ -1024,14 +1052,12 @@ def test_error_reply(s3_url, s3):
 @pytest.mark.parametrize("method, path, headers", [
     ("GET", "/bkt/k?tagging&versionId=1", {}),
     ("DELETE", "/bkt/k?tagging&versionId=1", {}),
-    ("PUT", "/bkt/k", {"x-amz-copy-source": "/bkt2/k"}),
     ("PUT", "/bkt/k", {"x-amz-copy-source": "/bkt/k?versionId=1", "x-amz-metadata-directive": "REPLACE"}),
     ("PUT", "/bkt/k", {"If-Match": '"x"'}),
     ("PUT", "/bkt/k", {"If-None-Match": '"x"'}),
     ("PUT", "/bkt/k", {"x-amz-content-sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"}),
     ("PUT", "/bkt/k", {"Content-Encoding": "aws-chunked"}),
     ("POST", "/bkt/k?uploads", {"x-amz-checksum-algorithm": "CRC32", "x-amz-checksum-type": "FULL_OBJECT"}),
-    ("PUT", "/bkt/k?partNumber=1&uploadId=x", {"x-amz-copy-source": "/bkt2/k"}),
     ("GET", "/bkt?uploads", {}),
     ("GET", "/bkt/k?versionId=1", {}),
     ("GET", "/bkt?versioning", {}),

@@ -226,65 +226,6 @@ test_s3.py test_get_public_acl_bucket_policy_status
 test_s3.py test_get_authpublic_acl_bucket_policy_status
 test_s3.py test_ignore_public_acls
 
-# Copying from another bucket.
-test_s3.py test_object_copy_diff_bucket
-test_s3.py test_object_copy_not_owned_bucket
-test_s3.py test_multipart_copy_small
-test_s3.py test_multipart_copy_without_range
-test_s3.py test_multipart_copy_special_names
-test_s3.py test_multipart_copy_multiple_sizes
-test_s3.py test_copy_part_enc[unencrypted-unencrypted-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_part_enc[sse-c-unencrypted-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_part_enc[sse-kms-unencrypted-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[unencrypted-unencrypted-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[unencrypted-unencrypted-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[unencrypted-unencrypted-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[unencrypted-unencrypted-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-c-unencrypted-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-c-unencrypted-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-c-unencrypted-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-c-unencrypted-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-kms-unencrypted-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-kms-unencrypted-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-kms-unencrypted-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-kms-unencrypted-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-8388608]
-test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-1]
-test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-1024]
-test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-1048576]
-test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-8388608]
-
 # Bucket encryption configuration.
 test_s3.py test_put_bucket_encryption_s3
 test_s3.py test_put_bucket_encryption_kms
@@ -605,6 +546,7 @@ test_s3.py test_post_object_upload_checksum
 test_s3.py test_bucket_create_exists_nonowner
 test_s3.py test_bucket_recreate_overwrite_acl
 test_s3.py test_bucket_recreate_new_acl
+test_s3.py test_object_copy_not_owned_bucket
 
 #
 # Other services, and S3 Select
@@ -779,6 +721,42 @@ test_s3.py test_copy_enc[sse-s3-sse-kms-STANDARD-STANDARD-1]
 test_s3.py test_copy_enc[sse-s3-sse-kms-STANDARD-STANDARD-1024]
 test_s3.py test_copy_enc[sse-s3-sse-kms-STANDARD-STANDARD-1048576]
 test_s3.py test_copy_enc[sse-s3-sse-kms-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[unencrypted-sse-s3-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[unencrypted-sse-c-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[unencrypted-sse-kms-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[sse-c-sse-s3-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[sse-c-sse-c-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[sse-c-sse-kms-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[sse-kms-sse-s3-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[sse-kms-sse-c-STANDARD-STANDARD-8388608]
+test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-1]
+test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-1024]
+test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-1048576]
+test_s3.py test_copy_enc[sse-kms-sse-kms-STANDARD-STANDARD-8388608]
 
 # `x-amz-acl` is accepted and ignored, so nothing becomes readable or writable
 # without credentials.
