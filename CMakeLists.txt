@@ -36,6 +36,7 @@ find_package (RapidJSON REQUIRED)
 find_package (GnuTLS REQUIRED)
 find_package (ZLIB REQUIRED)
 find_package (pugixml REQUIRED)
+find_package (re2 REQUIRED)
 
 add_executable (labaz
   src/main.cc
@@ -64,7 +65,8 @@ target_link_libraries (labaz
     RapidJSON
     GnuTLS::GnuTLS
     ZLIB::ZLIB
-    pugixml::pugixml)
+    pugixml::pugixml
+    re2::re2)
 
 #
 # Tests.
