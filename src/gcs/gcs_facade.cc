@@ -186,6 +186,136 @@ static void reject_query_params(const request& req, std::initializer_list<std::s
     }
 }
 
+// The position of the bracket closing the [ or { at the start of `p`, as
+// GCS's globs nest them; npos if there is none.
+static size_t glob_close(std::string_view p) {
+    if (p[0] == '[') {
+        // A ] right after the [ or [! is a member.
+        return p.find(']', p.starts_with("[!") ? 3 : 2);
+    }
+    unsigned depth = 0;
+    for (size_t i = 0; i < p.size(); i++) {
+        if (p[i] == '[') {
+            auto close = glob_close(p.substr(i));
+            if (close == std::string_view::npos) {
+                return close;
+            }
+            i += close;
+        } else if (p[i] == '{') {
+            depth++;
+        } else if (p[i] == '}' && --depth == 0) {
+            return i;
+        }
+    }
+    return std::string_view::npos;
+}
+
+static void check_glob(std::string_view p) {
+    for (size_t i = 0; i < p.size(); i++) {
+        if (p[i] == '[' || p[i] == '{') {
+            auto close = glob_close(p.substr(i));
+            if (close == std::string_view::npos) {
+                throw invalid(fmt::format("Invalid matchGlob: {}", p));
+            }
+            if (p[i] == '{') {
+                check_glob(p.substr(i + 1, close - 1));
+            }
+            i += close;
+        }
+    }
+}
+
+// Whether the name matches a matchGlob: `*` is any characters but `/`, `**`
+// any characters (and `**/` also no directory), `?` a character but `/`,
+// `[...]` and `[!...]` a character of a set, and `{a,b}` either of the
+// patterns. The pattern has passed check_glob().
+static bool glob_match(std::string_view p, std::string_view s) {
+    while (!p.empty()) {
+        switch (p[0]) {
+        case '*':
+            if (p.starts_with("**")) {
+                auto rest = p.substr(2);
+                if (rest.starts_with('/') && glob_match(rest.substr(1), s)) {
+                    return true;
+                }
+                for (size_t i = 0; i <= s.size(); i++) {
+                    if (glob_match(rest, s.substr(i))) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            for (size_t i = 0; ; i++) {
+                if (glob_match(p.substr(1), s.substr(i))) {
+                    return true;
+                }
+                if (i == s.size() || s[i] == '/') {
+                    return false;
+                }
+            }
+        case '?':
+            if (s.empty() || s[0] == '/') {
+                return false;
+            }
+            p.remove_prefix(1);
+            s.remove_prefix(1);
+            break;
+        case '[': {
+            auto close = glob_close(p);
+            auto set = p.substr(1, close - 1);
+            bool negated = set.starts_with('!');
+            if (negated) {
+                set.remove_prefix(1);
+            }
+            if (s.empty()) {
+                return false;
+            }
+            bool in = false;
+            for (size_t i = 0; i < set.size(); i++) {
+                if (i + 2 < set.size() && set[i + 1] == '-') {
+                    in |= set[i] <= s[0] && s[0] <= set[i + 2];
+                    i += 2;
+                } else {
+                    in |= set[i] == s[0];
+                }
+            }
+            if (in == negated) {
+                return false;
+            }
+            p.remove_prefix(close + 1);
+            s.remove_prefix(1);
+            break;
+        }
+        case '{': {
+            auto close = glob_close(p);
+            auto rest = p.substr(close + 1);
+            auto alternatives = p.substr(1, close - 1);
+            // Split at the commas outside nested brackets.
+            size_t start = 0;
+            for (size_t i = 0; i <= alternatives.size(); i++) {
+                if (i < alternatives.size() && (alternatives[i] == '[' || alternatives[i] == '{')) {
+                    i += glob_close(alternatives.substr(i));
+                } else if (i == alternatives.size() || alternatives[i] == ',') {
+                    auto alternative = fmt::format("{}{}", alternatives.substr(start, i - start), rest);
+                    if (glob_match(alternative, s)) {
+                        return true;
+                    }
+                    start = i + 1;
+                }
+            }
+            return false;
+        }
+        default:
+            if (s.empty() || s[0] != p[0]) {
+                return false;
+            }
+            p.remove_prefix(1);
+            s.remove_prefix(1);
+        }
+    }
+    return s.empty();
+}
+
 // The scheme and host the client reached the server at, for links back.
 static sstring base_url(const request& req) {
     return sstring(fmt::format("{}://{}", req.get_protocol_name(), req.get_header("Host")));
@@ -843,7 +973,6 @@ private:
     // Objects
 
     future<std::unique_ptr<reply>> list_objects(request& req, std::unique_ptr<reply> rep) {
-        reject_query_params(req, {"endOffset", "matchGlob"});
         for (auto flag : {"versions", "includeTrailingDelimiter", "includeFoldersAsPrefixes", "softDeleted"}) {
             if (req.get_query_param(flag) == "true") {
                 throw not_implemented(fmt::format("The '{}' parameter", flag));
@@ -869,6 +998,13 @@ private:
         } else if (req.has_query_param("startOffset")) {
             lr.after = req.get_query_param("startOffset");
             lr.inclusive = true;
+        }
+        lr.before = req.get_query_param("endOffset");
+        if (req.has_query_param("matchGlob")) {
+            check_glob(req.get_query_param("matchGlob"));
+            lr.filter = [glob = req.get_query_param("matchGlob")] (std::string_view name) {
+                return glob_match(glob, name);
+            };
         }
 
         auto res = co_await list_delimited(_storage, lr);
