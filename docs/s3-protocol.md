@@ -75,7 +75,7 @@ Every reply has an `x-amz-request-id` header. Replies to `HEAD` have no body.
 
 | Operation | Request | Notes |
 |---|---|---|
-| PutObject | `PUT /{bucket}/{key}` | `x-amz-meta-*`, `x-amz-tagging` (below), checksums (below), `If-None-Match: *` |
+| PutObject | `PUT /{bucket}/{key}` | `x-amz-meta-*`, `x-amz-tagging` (below), checksums (below), conditions (below) |
 | GetObject | `GET /{bucket}/{key}` | a single `Range: bytes=...`; an unparsable `Range` is ignored, as S3 does; conditions (below) |
 | HeadObject | `HEAD /{bucket}/{key}` | the same headers as GetObject, `Range` and conditions included |
 | DeleteObject | `DELETE /{bucket}/{key}` | 204, also if the key does not exist |
@@ -104,6 +104,14 @@ object's `ETag` and `Last-Modified`. Entity tags may be listed, `*`, weak
 any of HTTP's three formats, compared at the one-second resolution of
 `Last-Modified`, and a date that does not parse is ignored.
 
+PutObject, CopyObject and CompleteMultipartUpload take the conditions
+`If-Match` and `If-None-Match` on the key they write, with entity tags as
+above. `If-Match` on a key that does not exist gives `404 NoSuchKey`, and
+otherwise, like `If-None-Match` on a key that exists, `412
+PreconditionFailed` when it fails. The write is conditioned on the version
+the condition held for, so a change of the key in between fails it with
+`412` too.
+
 CopyObject copies an object of the same bucket; a source in another bucket,
 or a `versionId` of it, fails with `NotImplemented`. `x-amz-copy-source` is
 `[/]bucket/key`, URL-encoded.
@@ -124,7 +132,7 @@ or a `versionId` of it, fails with `NotImplemented`. `x-amz-copy-source` is
   conditions are, but any of them failing gives `412 PreconditionFailed`.
   If the source changes after they were checked, they are checked again
   against its new version.
-- `If-None-Match: *` applies to the destination.
+- `If-Match` and `If-None-Match` apply to the destination.
 - The reply is a `CopyObjectResult` with `ETag`, `LastModified` and the
   checksum.
 
@@ -160,7 +168,7 @@ supported and are refused with `InvalidArgument`.
 | CreateMultipartUpload | `POST /{bucket}/{key}?uploads` | `x-amz-meta-*`, `x-amz-tagging`, `x-amz-checksum-algorithm`, `x-amz-checksum-type` (below) |
 | UploadPart | `PUT /{bucket}/{key}?partNumber={n}&uploadId={id}` | part numbers 1 to 10000; checksums as for PutObject; the reply's `ETag` is the part's MD5 |
 | UploadPartCopy | UploadPart's request with `x-amz-copy-source` | see below |
-| CompleteMultipartUpload | `POST /{bucket}/{key}?uploadId={id}` | `If-None-Match: *`, `x-amz-mp-object-size`, `x-amz-checksum-<algorithm>` of the whole object |
+| CompleteMultipartUpload | `POST /{bucket}/{key}?uploadId={id}` | `If-Match`, `If-None-Match`, `x-amz-mp-object-size`, `x-amz-checksum-<algorithm>` of the whole object |
 | AbortMultipartUpload | `DELETE /{bucket}/{key}?uploadId={id}` | 204 |
 | ListParts | `GET /{bucket}/{key}?uploadId={id}` | `max-parts`, `part-number-marker`; a part's `LastModified` is the epoch: the storage does not keep it |
 
@@ -219,7 +227,6 @@ in byte order. Entries have `Key`, `LastModified`, `ETag`, `Size`,
 - Copying from another bucket.
 - ListMultipartUploads: the storage does not list sessions.
 - Versioning and every other bucket sub-resource.
-- Conditional writes other than `If-None-Match: *`, `response-*` overrides,
-  `partNumber` reads.
+- `response-*` overrides, `partNumber` reads.
 - Stored system metadata: `Content-Type`, `Cache-Control` and the like
   given on PutObject are ignored.
