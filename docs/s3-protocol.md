@@ -11,10 +11,12 @@ A request for something that is not supported fails with
 
 `--s3-key <access-key>:<secret>`, which may be given several times, makes
 the facade check requests' Signature Version 4 `Authorization` header
-against those keys; every key may do everything. Without it, requests are
-not authenticated and any client credentials work. `--s3-region <name>`
-makes requests signed for another region fail with
-`AuthorizationHeaderMalformed`; without it, any region goes.
+against those keys; every key may do everything. A key of temporary
+credentials is given as `<access-key>:<secret>:<session-token>`, and its
+requests must carry the token in `x-amz-security-token`. Without
+`--s3-key`, requests are not authenticated and any client credentials
+work. `--s3-region <name>` makes requests signed for another region fail
+with `AuthorizationHeaderMalformed`; without it, any region goes.
 
 - The entries of `Authorization` may be separated by commas, spaces or
   both. The signature covers the request's path and query, decoded and
@@ -28,13 +30,14 @@ makes requests signed for another region fail with
 | Failure | Status | Code |
 |---|---|---|
 | no `Authorization` header, or no valid `x-amz-date` | 403 | `AccessDenied` |
-| an unknown access key | 403 | `InvalidAccessKeyId` |
+| an unknown access key, or a key of temporary credentials without `x-amz-security-token` | 403 | `InvalidAccessKeyId` |
+| an `x-amz-security-token` other than the key's session token | 400 | `InvalidToken` |
 | a wrong signature | 403 | `SignatureDoesNotMatch` |
 | an `Authorization` that does not parse, or of a wrong region or service | 400 | `AuthorizationHeaderMalformed` |
 | an authorization type other than AWS4-HMAC-SHA256 | 400 | `InvalidArgument` |
 
-Signature Version 2, presigned URLs (of either version), `x-amz-security-token`
-(temporary credentials) and aws-chunked bodies fail with `NotImplemented`.
+Signature Version 2, presigned URLs (of either version) and aws-chunked
+bodies fail with `NotImplemented`.
 
 ## Errors
 
@@ -214,8 +217,7 @@ in byte order. Entries have `Key`, `LastModified`, `ETag`, `Size`,
 
 ## Not supported yet
 
-- Signature Version 2, presigned URLs, temporary credentials and aws-chunked
-  request bodies.
+- Signature Version 2, presigned URLs and aws-chunked request bodies.
 - ListMultipartUploads: the storage does not list sessions.
 - Versioning and every other bucket sub-resource.
 - Conditional writes other than `If-None-Match: *`, `response-*` overrides,
