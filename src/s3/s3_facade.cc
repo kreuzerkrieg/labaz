@@ -1642,7 +1642,7 @@ private:
             bool copied = false;
             std::exception_ptr ex;
             try {
-                co_await _storage.copy_part(bucket, key, id, 1, src.key, std::nullopt,
+                co_await _storage.copy_part(bucket, key, id, 1, bucket, src.key, std::nullopt,
                                             precondition{src_info.generation});
                 copied = true;
                 info = co_await _storage.commit_session(bucket, key, id, {1}, pre, upload_kind::single);
@@ -1826,7 +1826,7 @@ private:
                 throw invalid_argument(fmt::format("Range specified is not valid for source object of size: {}",
                                                    src_info.size));
             }
-            auto f = co_await coroutine::as_future(_storage.copy_part(bucket, key, id, number, src.key, range,
+            auto f = co_await coroutine::as_future(_storage.copy_part(bucket, key, id, number, bucket, src.key, range,
                                                                       precondition{src_info.generation}));
             if (!f.failed()) {
                 p = f.get();
