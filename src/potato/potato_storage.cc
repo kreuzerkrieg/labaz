@@ -581,14 +581,15 @@ public:
     }
 
     future<part_info> copy_part(sstring bucket, sstring key, session_id id, unsigned number,
-                                sstring src_key, std::optional<byte_range> range, precondition src_pre) override {
+                                sstring src_bucket, sstring src_key, std::optional<byte_range> range,
+                                precondition src_pre) override {
         auto algorithms = active_session(bucket, key, id).attrs.checksums;
         auto dir = session_dir(bucket, key, id);
         // The source is linked into the staging directory by its shard, under
         // its lock, and linked from there under the session's, so no one waits
         // for a lock while holding another.
-        auto staged = co_await invoke_on(owner_of(bucket, src_key), [bucket, src_key, range, src_pre, algorithms] (storage& s) {
-            return static_cast<potato_storage&>(s).stage_source(bucket, src_key, range, src_pre, algorithms);
+        auto staged = co_await invoke_on(owner_of(src_bucket, src_key), [src_bucket, src_key, range, src_pre, algorithms] (storage& s) {
+            return static_cast<potato_storage&>(s).stage_source(src_bucket, src_key, range, src_pre, algorithms);
         });
         sealed_part part{{}, 0, {}};
         std::exception_ptr ex;

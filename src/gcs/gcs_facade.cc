@@ -863,7 +863,7 @@ private:
             bool copied = false;
             std::exception_ptr ex;
             try {
-                co_await _storage.copy_part(bucket, dst, id, 1, src, std::nullopt, precondition{src_info.generation});
+                co_await _storage.copy_part(bucket, dst, id, 1, bucket, src, std::nullopt, precondition{src_info.generation});
                 copied = true;
                 co_return std::pair(bucket, co_await _storage.commit_session(bucket, dst, id, {1}, pre, upload_kind::single));
             } catch (...) {
@@ -964,7 +964,7 @@ private:
                 if (src.generation && src.generation_match && *src.generation != *src.generation_match) {
                     throw storage_error(errc::precondition_failed, "");
                 }
-                auto f = co_await coroutine::as_future(_storage.copy_part(bucket, dst, id, numbers.back(), src.name, std::nullopt,
+                auto f = co_await coroutine::as_future(_storage.copy_part(bucket, dst, id, numbers.back(), bucket, src.name, std::nullopt,
                                                                           precondition{src.generation_match ? src.generation_match : src.generation}));
                 if (f.failed()) {
                     auto e = f.get_exception();

@@ -128,9 +128,10 @@ future<part_info> storage_service::write_part(sstring bucket, sstring key, sessi
 }
 
 future<part_info> storage_service::copy_part(sstring bucket, sstring key, session_id id, unsigned number,
-                                             sstring src_key, std::optional<byte_range> range, precondition src_pre) {
+                                             sstring src_bucket, sstring src_key, std::optional<byte_range> range,
+                                             precondition src_pre) {
     return invoke_on(owner_of(bucket, key), [=] (storage& s) {
-        return s.copy_part(bucket, key, id, number, src_key, range, src_pre);
+        return s.copy_part(bucket, key, id, number, src_bucket, src_key, range, src_pre);
     });
 }
 
