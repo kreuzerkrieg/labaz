@@ -484,6 +484,37 @@ def test_list_start_offset(gcs):
     assert [b.name for b in gcs.list_blobs("bkt", start_offset="bb")] == ["c"]
 
 
+def test_list_end_offset(gcs):
+    for k in ["a", "b/1", "b/2", "c", "d"]:
+        gcs.bucket("bkt").blob(k).upload_from_string(b"x")
+    assert [b.name for b in gcs.list_blobs("bkt", start_offset="b", end_offset="c")] == ["b/1", "b/2"]
+    it = gcs.list_blobs("bkt", delimiter="/", end_offset="d")
+    assert [b.name for b in it] == ["a", "c"] and it.prefixes == {"b/"}
+
+
+@pytest.mark.parametrize("glob, names", [
+    ("*", ["a.txt", "b.bin"]),
+    ("**", ["a.txt", "b.bin", "d/c.txt", "d/e/f.txt"]),
+    ("*.txt", ["a.txt"]),
+    ("**.txt", ["a.txt", "d/c.txt", "d/e/f.txt"]),
+    ("d/**/*.txt", ["d/c.txt", "d/e/f.txt"]),
+    ("?.bin", ["b.bin"]),
+    ("[a-b].*", ["a.txt", "b.bin"]),
+    ("[!a].*", ["b.bin"]),
+    ("{a,d/c}.txt", ["a.txt", "d/c.txt"]),
+    ("d/{c.txt,e/*}", ["d/c.txt", "d/e/f.txt"]),
+])
+def test_list_match_glob(gcs, glob, names):
+    for k in ["a.txt", "b.bin", "d/c.txt", "d/e/f.txt"]:
+        gcs.bucket("bkt").blob(k).upload_from_string(b"x")
+    assert [b.name for b in gcs.list_blobs("bkt", match_glob=glob)] == names
+
+
+@pytest.mark.parametrize("glob", ["[ab", "{a,b", "{[a,b}", "[z-a]"])
+def test_list_bad_match_glob(gcs_url, gcs, glob):
+    assert error_of(requests.get(f"{gcs_url}/storage/v1/b/bkt/o", params={"matchGlob": glob})) == (400, "invalid")
+
+
 def test_list_reply(gcs_url, gcs):
     r = requests.get(f"{gcs_url}/storage/v1/b/bkt/o")
     assert r.json() == {"kind": "storage#objects"}
@@ -494,9 +525,7 @@ def test_list_reply(gcs_url, gcs):
 # The wire
 
 @pytest.mark.parametrize("method, path, params, body", [
-    ("GET", "/storage/v1/b/bkt/o", {"endOffset": "x"}, None),
     ("GET", "/storage/v1/b/bkt/o", {"versions": "true"}, None),
-    ("GET", "/storage/v1/b/bkt/o", {"matchGlob": "*"}, None),
     ("DELETE", "/storage/v1/b/bkt/o/k", {"ifGenerationNotMatch": "1"}, None),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "kmsKeyName": "x"}, None),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "ifGenerationNotMatch": "1"}, None),
