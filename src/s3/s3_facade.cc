@@ -1603,9 +1603,6 @@ private:
         auto bucket = bucket_param(req);
         auto key = key_param(req);
         auto src = copy_source(req);
-        if (src.bucket != bucket) {
-            throw not_implemented("Copying from another bucket");
-        }
         auto pre = write_precondition(req);
         auto directive = req.get_header("x-amz-metadata-directive");
         if (!directive.empty() && directive != "COPY" && directive != "REPLACE") {
@@ -1622,7 +1619,7 @@ private:
         if (tagging_directive == "REPLACE") {
             tags = tags_from_headers(req);
         }
-        if (src.key == key && !replace) {
+        if (src.bucket == bucket && src.key == key && !replace) {
             throw invalid_request("This copy request is illegal because it is trying to copy an object to itself "
                                   "without changing the object's metadata, storage class, website redirect location "
                                   "or encryption attributes.");
@@ -1631,7 +1628,7 @@ private:
 
         object_info info;
         for (;;) {
-            auto src_info = co_await copy_source_info(req, bucket, src.key);
+            auto src_info = co_await copy_source_info(req, src.bucket, src.key);
             object_attrs attrs;
             attrs.metadata = replace ? metadata_from_headers(req) : src_info.attrs.metadata;
             attrs.tags = tags ? *tags : src_info.attrs.tags;
@@ -1642,7 +1639,7 @@ private:
             bool copied = false;
             std::exception_ptr ex;
             try {
-                co_await _storage.copy_part(bucket, key, id, 1, bucket, src.key, std::nullopt,
+                co_await _storage.copy_part(bucket, key, id, 1, src.bucket, src.key, std::nullopt,
                                             precondition{src_info.generation});
                 copied = true;
                 info = co_await _storage.commit_session(bucket, key, id, {1}, pre, upload_kind::single);
@@ -1812,21 +1809,18 @@ private:
         auto key = key_param(req);
         auto id = req.get_query_param("uploadId");
         auto src = copy_source(req);
-        if (src.bucket != bucket) {
-            throw not_implemented("Copying from another bucket");
-        }
         auto range = copy_source_range(req);
         auto session = co_await _storage.describe_session(bucket, key, id);
         auto alg = upload_algorithm(session.attrs.checksums);
 
         part_info p;
         for (;;) {
-            auto src_info = co_await copy_source_info(req, bucket, src.key);
+            auto src_info = co_await copy_source_info(req, src.bucket, src.key);
             if (range && *range->last >= src_info.size) {
                 throw invalid_argument(fmt::format("Range specified is not valid for source object of size: {}",
                                                    src_info.size));
             }
-            auto f = co_await coroutine::as_future(_storage.copy_part(bucket, key, id, number, bucket, src.key, range,
+            auto f = co_await coroutine::as_future(_storage.copy_part(bucket, key, id, number, src.bucket, src.key, range,
                                                                       precondition{src_info.generation}));
             if (!f.failed()) {
                 p = f.get();
