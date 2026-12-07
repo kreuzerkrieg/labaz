@@ -106,6 +106,27 @@ def test_read_conditions(gcs_url, gcs):
         assert (r.status_code, r.content) == (304, b"")
 
 
+def test_delete_conditions(gcs):
+    blob = gcs.bucket("bkt").blob("k")
+    blob.upload_from_string(b"data")
+    g = blob.generation
+    # There is no other version to delete.
+    with pytest.raises(gexc.NotFound):
+        gcs.bucket("bkt").blob("k", generation=g + 1).delete()
+    for conditions in [{"if_generation_match": g + 1}, {"if_generation_match": 0}]:
+        with pytest.raises(gexc.PreconditionFailed):
+            blob.delete(**conditions)
+    with pytest.raises(gexc.PreconditionFailed):
+        gcs.bucket("bkt").blob("k", generation=g).delete(if_generation_match=g + 1)
+    assert blob.download_as_bytes() == b"data"
+
+    gcs.bucket("bkt").blob("k", generation=g).delete()
+    assert not blob.exists()
+    blob.upload_from_string(b"data")
+    blob.delete(if_generation_match=blob.generation)
+    assert not blob.exists()
+
+
 def test_download_hashes(gcs_url, gcs):
     data = b"0123456789"
     gcs.bucket("bkt").blob("k").upload_from_string(data)
@@ -381,7 +402,7 @@ def test_list_reply(gcs_url, gcs):
     ("GET", "/storage/v1/b/bkt/o", {"endOffset": "x"}, None),
     ("GET", "/storage/v1/b/bkt/o", {"versions": "true"}, None),
     ("GET", "/storage/v1/b/bkt/o", {"matchGlob": "*"}, None),
-    ("DELETE", "/storage/v1/b/bkt/o/k", {"ifGenerationMatch": "1"}, None),
+    ("DELETE", "/storage/v1/b/bkt/o/k", {"ifGenerationNotMatch": "1"}, None),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "resumable", "name": "k"}, {"md5Hash": "AAAAAAAAAAAAAAAAAAAAAA=="}),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "kmsKeyName": "x"}, None),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "ifGenerationNotMatch": "1"}, None),

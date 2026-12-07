@@ -793,9 +793,22 @@ private:
     }
 
     future<std::unique_ptr<reply>> delete_object(request& req, std::unique_ptr<reply> rep) {
-        reject_query_params(req, {"generation", "ifGenerationMatch", "ifGenerationNotMatch", "ifMetagenerationMatch",
-                                  "ifMetagenerationNotMatch"});
-        co_await _storage.delete_object(bucket_param(req), object_param(req));
+        reject_query_params(req, {"ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch"});
+        auto generation = query_number(req, "generation");
+        auto generation_match = query_number(req, "ifGenerationMatch");
+        if (generation && generation_match && *generation != *generation_match) {
+            throw storage_error(errc::precondition_failed, "");
+        }
+        auto f = co_await coroutine::as_future(_storage.delete_object(bucket_param(req), object_param(req),
+                                                                      precondition{generation_match ? generation_match : generation}));
+        if (f.failed()) {
+            auto e = f.get_exception();
+            // There is no other version to delete.
+            if (!generation_match && is_storage_error(e, errc::precondition_failed)) {
+                throw storage_error(errc::no_such_key, "");
+            }
+            std::rethrow_exception(e);
+        }
         co_return empty_reply(std::move(rep), status::no_content);
     }
 
