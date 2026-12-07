@@ -845,11 +845,9 @@ private:
         reject_query_params(req, {"destinationKmsKeyName", "destinationPredefinedAcl"});
         auto bucket = bucket_param(req);
         auto src = object_param(req);
+        auto dst_bucket = req.get_path_param("dbucket");
         auto dst = req.get_path_param("dobject");
         check_object_name(dst);
-        if (req.get_path_param("dbucket") != bucket) {
-            throw not_implemented("Copying to another bucket");
-        }
         auto pre = write_precondition(req);
         auto res = parse_object_resource(co_await util::read_entire_stream_contiguous(*req.content_stream));
         if (!res.expected.empty()) {
@@ -859,18 +857,18 @@ private:
             auto src_info = co_await _storage.head_object(bucket, src);
             check_source_conditions(req, src_info);
             auto attrs = upload_attrs(res.has_metadata ? res.metadata : src_info.attrs.metadata);
-            auto id = co_await _storage.open_session(bucket, dst, std::move(attrs));
+            auto id = co_await _storage.open_session(dst_bucket, dst, std::move(attrs));
             bool copied = false;
             std::exception_ptr ex;
             try {
-                co_await _storage.copy_part(bucket, dst, id, 1, bucket, src, std::nullopt, precondition{src_info.generation});
+                co_await _storage.copy_part(dst_bucket, dst, id, 1, bucket, src, std::nullopt, precondition{src_info.generation});
                 copied = true;
-                co_return std::pair(bucket, co_await _storage.commit_session(bucket, dst, id, {1}, pre, upload_kind::single));
+                co_return std::pair(dst_bucket, co_await _storage.commit_session(dst_bucket, dst, id, {1}, pre, upload_kind::single));
             } catch (...) {
                 ex = std::current_exception();
             }
             // Report the original error, not a failure to clean up after it.
-            auto f = co_await coroutine::as_future(_storage.abort_session(bucket, dst, id));
+            auto f = co_await coroutine::as_future(_storage.abort_session(dst_bucket, dst, id));
             f.ignore_ready_future();
             // The source changed after its conditions were checked: check
             // them against its new version.
