@@ -93,8 +93,9 @@ published; `0` means the object must not exist.
   resource's `md5Hash` and `crc32c`, if any, are verified (`invalid`).
 - `uploadType=resumable`: starts a resumable upload of the object resource
   in the body (if any) and replies with its session URI in `Location`: the
-  same path with `upload_id`, and `name` and `ifGenerationMatch`, so that
-  the URI has all the session needs. A session is a storage session, kept
+  same path with `upload_id`, and `name`, `ifGenerationMatch` and the
+  resource's `md5Hash` and `crc32c`, so that the URI has all the session
+  needs. A session is a storage session, kept
   in memory: sessions do not survive a restart.
 
 Chunks of a resumable upload are `PUT` to the session URI with a
@@ -114,6 +115,13 @@ An incomplete upload is answered with `308` and, once it holds any data, a
 `Range: bytes=0-<last>`. Completing it publishes the object and replies with
 its resource; asking again, or sending the last chunk again, gets the same
 resource. `DELETE` on the session URI cancels the upload with `499`.
+
+The `md5Hash` and `crc32c` of the resource that started the upload, and the
+`X-Goog-Hash` (`crc32c=<base64>,md5=<base64>`) of the request that completes
+it, are checked against the data before the object is published. A
+mismatch fails with `invalid` and ends the upload. Only CRCs combine, so the
+MD5 of an upload of more than one chunk fails with `notImplemented`, and
+ends the upload too.
 
 ## Copies
 
@@ -147,6 +155,6 @@ combined from the sources', and no MD5.
 - Patching objects or buckets, object versions, ACLs, `endOffset`,
   `matchGlob` and `versions` in listings, preconditions on deletes, and the
   preconditions other than `ifGenerationMatch` on uploads.
-- Checksums given with a resumable upload.
+- The MD5 of a resumable upload of more than one chunk.
 - Stored system metadata: `contentType` and the like are ignored.
 - The XML API.
