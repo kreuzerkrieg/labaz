@@ -39,10 +39,6 @@ object_integration_test ObjectIntegrationTest.ListObjectsFailure
 object_list_objects_versions_integration_test *
 thread_integration_test ThreadIntegrationTest.Unshared
 
-# `endOffset` and `matchGlob` in listings.
-object_integration_test ObjectIntegrationTest.ListObjectsStartEndOffset
-object_integration_test ObjectIntegrationTest.ListObjectsMatchGlob
-
 # Upload preconditions other than ifGenerationMatch.
 object_insert_preconditions_integration_test *.IfGenerationNotMatch*
 object_insert_preconditions_integration_test *.IfMetageneration*

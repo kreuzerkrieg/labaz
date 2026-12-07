@@ -79,8 +79,17 @@ with no body). Data reads take a single `Range: bytes=...` (`206` with
 `x-goog-stored-content-length` and, for the whole object, `x-goog-hash`.
 
 Listing supports `prefix`, `delimiter` (`prefixes`), `maxResults` (up to
-1000), `pageToken` and `startOffset`. Names are listed in byte order. `items`
-and `prefixes` are left out when empty, as GCS does.
+1000), `pageToken`, `startOffset`, `endOffset` and `matchGlob`. Names are
+listed in byte order. `items` and `prefixes` are left out when empty, as GCS
+does.
+
+- `endOffset` lists no name from it on.
+- `matchGlob` lists only the names it matches, before they are rolled up
+  into `prefixes`: `*` is any characters but `/`, `**` any characters,
+  `**/` also no directory, `?` one character but `/`, `[abc]`, `[a-c]` and
+  `[!abc]` one character of a set or not, and `{a,b}` either pattern. An
+  unclosed `[` or `{` is `invalid`. A page may have fewer than
+  `maxResults` names and still a `nextPageToken`.
 
 ## Uploads
 
@@ -144,9 +153,9 @@ combined from the sources', and no MD5.
 - `moveTo`, and copying to another bucket.
 - Authentication.
 - Checksums given with a copy.
-- Patching objects or buckets, object versions, ACLs, `endOffset`,
-  `matchGlob` and `versions` in listings, preconditions on deletes, and the
-  preconditions other than `ifGenerationMatch` on uploads.
+- Patching objects or buckets, object versions, ACLs, `versions` in
+  listings, preconditions on deletes, and the preconditions other than
+  `ifGenerationMatch` on uploads.
 - Checksums given with a resumable upload.
 - Stored system metadata: `contentType` and the like are ignored.
 - The XML API.
