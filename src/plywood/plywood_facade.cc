@@ -498,7 +498,8 @@ private:
     // Copies another object of the bucket, or a range of it, as the object.
     future<std::unique_ptr<reply>> copy_object(request& req, std::unique_ptr<reply> rep) {
         return single_part_upload(req, std::move(rep), [this, &req] (sstring bucket, sstring key, session_id id) {
-            return _storage.copy_part(std::move(bucket), std::move(key), std::move(id), 1,
+            auto src_bucket = bucket;
+            return _storage.copy_part(std::move(bucket), std::move(key), std::move(id), 1, std::move(src_bucket),
                                       req.get_query_param("copy-key"), copy_range(req), copy_precondition(req));
         });
     }
@@ -627,7 +628,8 @@ private:
     future<std::unique_ptr<reply>> copy_session(request& req, std::unique_ptr<reply> rep) {
         auto number = parse_number<unsigned>(req.get_query_param("part"), "part number");
         auto p = co_await _storage.copy_part(bucket_param(req), key_param(req), req.get_query_param("session"), number,
-                                             req.get_query_param("copy-key"), copy_range(req), copy_precondition(req));
+                                             bucket_param(req), req.get_query_param("copy-key"), copy_range(req),
+                                             copy_precondition(req));
         co_return json_reply(std::move(rep), [&] (json_writer& w) { write_part_info(w, p); });
     }
 
