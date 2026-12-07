@@ -166,6 +166,16 @@ def test_conditional_copy_checks_request_first(s3):
                  IfMatch='"other"')
 
 
+def test_conditional_delete(s3):
+    """DeleteObject with If-Match deletes the key only if it has the ETag,
+    and a key that does not exist, as it deletes one without."""
+    etag = s3.put_object(Bucket="bkt", Key="k", Body=b"x")["ETag"]
+    expect_error("PreconditionFailed", 412, s3.delete_object, Bucket="bkt", Key="k", IfMatch='"other"')
+    s3.delete_object(Bucket="bkt", Key="k", IfMatch=etag)
+    assert "Contents" not in s3.list_objects_v2(Bucket="bkt")
+    s3.delete_object(Bucket="bkt", Key="k", IfMatch=etag)
+
+
 def test_key_too_long(s3):
     expect_error("KeyTooLongError", 400, s3.put_object, Bucket="bkt", Key="x" * 1025, Body=b"")
 
@@ -765,7 +775,17 @@ def test_delete_objects_checksums(s3_url, s3):
     assert r.status_code == 200, r.content
 
 
-@pytest.mark.parametrize("extra", ["<VersionId>1</VersionId>", "<ETag>\"x\"</ETag>",
+def test_delete_objects_if_match(s3):
+    etag = s3.put_object(Bucket="bkt", Key="a", Body=b"x")["ETag"]
+    s3.put_object(Bucket="bkt", Key="b", Body=b"y")
+    r = s3.delete_objects(Bucket="bkt", Delete={"Objects": [
+        {"Key": "a", "ETag": etag}, {"Key": "b", "ETag": etag}, {"Key": "nope", "ETag": etag}]})
+    assert [d["Key"] for d in r["Deleted"]] == ["a", "nope"]
+    assert [(e["Key"], e["Code"]) for e in r["Errors"]] == [("b", "PreconditionFailed")]
+    assert [o["Key"] for o in s3.list_objects_v2(Bucket="bkt")["Contents"]] == ["b"]
+
+
+@pytest.mark.parametrize("extra", ["<VersionId>1</VersionId>",
                                    "<LastModifiedTime>2026-01-01T00:00:00Z</LastModifiedTime>", "<Size>1</Size>"])
 def test_delete_objects_not_implemented(s3_url, s3, extra):
     s3.put_object(Bucket="bkt", Key="k", Body=b"x")
