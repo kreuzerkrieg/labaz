@@ -103,6 +103,48 @@ def test_if_none_match_star(s3):
     assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"1"
 
 
+@pytest.mark.parametrize("exists, conditions, error", [
+    (True, {"IfMatch": "ETAG"}, None),
+    (True, {"IfMatch": "*"}, None),
+    (True, {"IfMatch": '"other"'}, ("PreconditionFailed", 412)),
+    (False, {"IfMatch": "*"}, ("NoSuchKey", 404)),
+    (False, {"IfMatch": '"other"'}, ("NoSuchKey", 404)),
+    (True, {"IfNoneMatch": "ETAG"}, ("PreconditionFailed", 412)),
+    (True, {"IfNoneMatch": '"other"'}, None),
+    (False, {"IfNoneMatch": '"other"'}, None),
+])
+@pytest.mark.parametrize("write", ["put", "copy", "complete"])
+def test_conditional_write(s3, write, exists, conditions, error):
+    """If-Match and If-None-Match, of the key's ETag, another one or *."""
+    s3.put_object(Bucket="bkt", Key="src", Body=b"new")
+    etag = s3.put_object(Bucket="bkt", Key="k", Body=b"old")["ETag"] if exists else '"none"'
+    if not exists:
+        s3.delete_object(Bucket="bkt", Key="k")
+    conditions = {k: etag if v == "ETAG" else v for k, v in conditions.items()}
+    if write == "put":
+        def do():
+            s3.put_object(Bucket="bkt", Key="k", Body=b"new", **conditions)
+    elif write == "copy":
+        def do():
+            s3.copy_object(Bucket="bkt", Key="k", CopySource="bkt/src", **conditions)
+    else:
+        u, listed = upload(s3, "k", [b"new"])
+
+        def do():
+            return complete(s3, "k", u, listed, **conditions)
+    if error:
+        expect_error(*error, do)
+        if exists:
+            assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"old"
+    else:
+        first = do()
+        assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"new"
+        if write == "complete":
+            # A retry gets the same reply, though the key is no longer what
+            # the conditions held for.
+            assert do()["ETag"] == first["ETag"]
+
+
 def test_key_too_long(s3):
     expect_error("KeyTooLongError", 400, s3.put_object, Bucket="bkt", Key="x" * 1025, Body=b"")
 
@@ -1080,8 +1122,6 @@ def test_error_reply(s3_url, s3):
     ("GET", "/bkt/k?tagging&versionId=1", {}),
     ("DELETE", "/bkt/k?tagging&versionId=1", {}),
     ("PUT", "/bkt/k", {"x-amz-copy-source": "/bkt/k?versionId=1", "x-amz-metadata-directive": "REPLACE"}),
-    ("PUT", "/bkt/k", {"If-Match": '"x"'}),
-    ("PUT", "/bkt/k", {"If-None-Match": '"x"'}),
     ("PUT", "/bkt/k", {"x-amz-content-sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"}),
     ("PUT", "/bkt/k", {"Content-Encoding": "aws-chunked"}),
     ("GET", "/bkt?uploads", {}),
