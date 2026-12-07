@@ -419,8 +419,7 @@ test_s3.py test_list_buckets_paginated
 # ListMultipartUploads.
 test_s3.py test_list_multipart_upload
 
-# Conditional deletes.
-test_s3.py test_delete_objects_if_match
+# The LastModifiedTime or Size of an object to delete.
 test_s3.py test_delete_objects_if_match_last_modified_time
 test_s3.py test_delete_objects_if_match_size
 
