@@ -11,6 +11,11 @@ served differently from GCS.
 
 Requests are not authenticated: the `Authorization` header is not checked.
 
+`fields` selects the members of a JSON reply to keep, as GCS's partial
+responses do: `a,b`, `a/b`, `a(b,c)` and `*`, where a selection under an
+array applies to each of its elements. A selection that does not parse
+fails the request with `invalid` before it does anything.
+
 Errors are GCS's JSON documents:
 
 ```json

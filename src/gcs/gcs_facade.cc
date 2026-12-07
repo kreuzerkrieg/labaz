@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <map>
 #include <memory>
 #include <random>
 #include <ranges>
@@ -137,6 +138,111 @@ static std::unique_ptr<reply> json_reply(std::unique_ptr<reply> rep, Func func, 
     rep->set_status(st);
     rep->write_body("json", sstring(sb.GetString(), sb.GetSize()));
     return rep;
+}
+
+// The `fields` of a partial response: the members to keep, each whole
+// (nullptr) or with a selection of its own members, which applies to every
+// element of an array.
+struct field_mask {
+    std::map<std::string, std::unique_ptr<field_mask>, std::less<>> members;
+};
+
+static void parse_field_list(std::string_view& s, field_mask& m);
+
+// Parses a path (`a`, `a/b`, `a(b,c)`) off `s` into the mask. A member
+// selected whole stays whole.
+static void parse_field_path(std::string_view& s, field_mask& m) {
+    auto name = s.substr(0, s.find_first_of(",/()"));
+    if (name.empty()) {
+        throw invalid("Invalid field selection");
+    }
+    s.remove_prefix(name.size());
+    auto [it, inserted] = m.members.try_emplace(std::string(name));
+    if (!s.starts_with('/') && !s.starts_with('(')) {
+        it->second.reset();
+        return;
+    }
+    field_mask ignored;
+    field_mask* sub = &ignored;
+    if (inserted) {
+        it->second = std::make_unique<field_mask>();
+    }
+    if (it->second) {
+        sub = it->second.get();
+    }
+    bool nested = s.starts_with('(');
+    s.remove_prefix(1);
+    if (!nested) {
+        parse_field_path(s, *sub);
+        return;
+    }
+    parse_field_list(s, *sub);
+    if (!s.starts_with(')')) {
+        throw invalid("Invalid field selection");
+    }
+    s.remove_prefix(1);
+}
+
+static void parse_field_list(std::string_view& s, field_mask& m) {
+    parse_field_path(s, m);
+    while (s.starts_with(',')) {
+        s.remove_prefix(1);
+        parse_field_path(s, m);
+    }
+}
+
+static std::optional<field_mask> fields_param(const request& req) {
+    if (!req.has_query_param("fields")) {
+        return std::nullopt;
+    }
+    auto param = req.get_query_param("fields");
+    std::string_view s = param;
+    field_mask m;
+    parse_field_list(s, m);
+    if (!s.empty()) {
+        throw invalid("Invalid field selection");
+    }
+    return m;
+}
+
+static void apply_fields(rapidjson::Value& v, const field_mask& m) {
+    if (v.IsArray()) {
+        for (auto& e : v.GetArray()) {
+            apply_fields(e, m);
+        }
+        return;
+    }
+    if (!v.IsObject()) {
+        return;
+    }
+    for (auto it = v.MemberBegin(); it != v.MemberEnd();) {
+        auto f = m.members.find(std::string_view(it->name.GetString(), it->name.GetStringLength()));
+        if (f == m.members.end()) {
+            f = m.members.find("*");
+        }
+        if (f == m.members.end()) {
+            it = v.EraseMember(it);
+            continue;
+        }
+        if (f->second) {
+            apply_fields(it->value, *f->second);
+        }
+        ++it;
+    }
+}
+
+static void select_fields(reply& rep, const field_mask& m) {
+    auto ct = rep._headers.find("Content-Type");
+    if (rep._content.empty() || ct == rep._headers.end() || ct->second != "application/json") {
+        return;
+    }
+    rapidjson::Document doc;
+    doc.Parse(rep._content.data(), rep._content.size());
+    apply_fields(doc, m);
+    rapidjson::StringBuffer sb;
+    json_writer w(sb);
+    doc.Accept(w);
+    rep._content = sstring(sb.GetString(), sb.GetSize());
 }
 
 static std::unique_ptr<reply> error_reply(const gcs_error& e) {
@@ -754,7 +860,14 @@ private:
     future<std::unique_ptr<reply>> run(std::unique_ptr<request>& req, std::unique_ptr<reply> rep) {
         std::exception_ptr ex;
         try {
-            co_return co_await _func(*req, std::move(rep));
+            // Parsed first, so that a bad one fails the request before it
+            // changes anything.
+            auto fields = fields_param(*req);
+            auto r = co_await _func(*req, std::move(rep));
+            if (fields) {
+                select_fields(*r, *fields);
+            }
+            co_return r;
         } catch (...) {
             ex = std::current_exception();
         }

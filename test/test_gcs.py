@@ -585,6 +585,42 @@ def test_batch_errors(gcs_url, gcs, content_type, body):
     assert error_of(r) == (400, "invalid")
 
 
+# Partial responses
+
+@pytest.mark.parametrize("fields, keys", [
+    ("name,size", {"name", "size"}),
+    ("name,metadata/a", {"name", "metadata"}),
+    ("metadata(b),metadata", {"metadata"}),
+    ("*", None),
+])
+def test_fields(gcs_url, gcs, fields, keys):
+    blob = gcs.bucket("bkt").blob("k")
+    blob.metadata = {"a": "1", "b": "2"}
+    blob.upload_from_string(b"x")
+    full = requests.get(f"{gcs_url}/storage/v1/b/bkt/o/k").json()
+    r = requests.get(f"{gcs_url}/storage/v1/b/bkt/o/k", params={"fields": fields}).json()
+    assert set(r) == (keys if keys is not None else set(full))
+    if "metadata" in r:
+        assert r["metadata"] == ({"a": "1"} if fields == "name,metadata/a" else full["metadata"])
+
+
+def test_fields_of_listing(gcs_url, gcs):
+    for k in ["a", "b"]:
+        gcs.bucket("bkt").blob(k).upload_from_string(b"x")
+    for fields in ["items(name),nextPageToken", "items/name,nextPageToken"]:
+        r = requests.get(f"{gcs_url}/storage/v1/b/bkt/o", params={"fields": fields, "maxResults": "1"}).json()
+        assert r == {"items": [{"name": "a"}], "nextPageToken": r["nextPageToken"]}
+    assert [b.name for b in gcs.list_blobs("bkt", fields="items(name)")] == ["a", "b"]
+
+
+@pytest.mark.parametrize("fields", ["", "a(", "a(b", "a)", "a,", "a//b", "(a)"])
+def test_bad_fields(gcs_url, gcs, fields):
+    """A bad selection fails the request before it does anything."""
+    gcs.bucket("bkt").blob("k").upload_from_string(b"x")
+    assert error_of(requests.delete(f"{gcs_url}/storage/v1/b/bkt/o/k", params={"fields": fields})) == (400, "invalid")
+    assert gcs.bucket("bkt").get_blob("k") is not None
+
+
 # The wire
 
 @pytest.mark.parametrize("method, path, params, body", [
