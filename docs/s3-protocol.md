@@ -199,11 +199,11 @@ CRC64NVME.
   FULL_OBJECT`.
 - GetObject and HeadObject with `x-amz-checksum-mode: ENABLED` reply with the
   object's checksum, unless only a range is asked for.
-- A multipart upload's checksum is of S3's default type for its algorithm:
-  `COMPOSITE` (the checksum of the parts' checksums, followed by
-  `-<number of parts>`) for CRC32, CRC32C, SHA1 and SHA256, and
-  `FULL_OBJECT` (of the whole data) for CRC64NVME. Asking for `FULL_OBJECT`
-  with CRC32 or CRC32C fails with `NotImplemented`.
+- A multipart upload's checksum is `COMPOSITE` (the checksum of the parts'
+  checksums, followed by `-<number of parts>`) for CRC32, CRC32C, SHA1 and
+  SHA256, and `FULL_OBJECT` (of the whole data) for CRC64NVME. CRC32 and
+  CRC32C are `FULL_OBJECT` when CreateMultipartUpload asks for it with
+  `x-amz-checksum-type`; their whole-object CRC is combined from the parts'.
 - A part's checksum must be of its upload's algorithm, unless the upload has
   the default one: then a part's checksum of another algorithm is verified,
   but not kept.
