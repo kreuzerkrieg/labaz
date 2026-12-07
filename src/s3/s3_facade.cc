@@ -866,6 +866,8 @@ static void check_read_headers(const request& req) {
 // be signed for. Without keys, requests are not authenticated.
 struct auth_config {
     std::map<sstring, sstring> keys; // access key -> secret
+    // access key -> session token, for the keys of temporary credentials
+    std::map<sstring, sstring> tokens;
     sstring region;                  // empty for any
 };
 
@@ -1047,13 +1049,16 @@ static std::optional<sstring> authenticate(const request& req, const auth_config
         throw s3_error(status::forbidden, "AccessDenied", "Access Denied");
     }
     auto auth = parse_authorization(header);
-    if (req._headers.contains("x-amz-security-token")) {
-        throw not_implemented("The x-amz-security-token header");
-    }
     auto key = cfg.keys.find(sstring(auth.access_key));
-    if (key == cfg.keys.end()) {
+    auto token = cfg.tokens.find(sstring(auth.access_key));
+    // The key of temporary credentials is not known without its token.
+    if (key == cfg.keys.end() || (token != cfg.tokens.end() && !req._headers.contains("x-amz-security-token"))) {
         throw s3_error(status::forbidden, "InvalidAccessKeyId",
                        "The AWS Access Key Id you provided does not exist in our records.");
+    }
+    if (req._headers.contains("x-amz-security-token")
+            && (token == cfg.tokens.end() || !equals_in_constant_time(req.get_header("x-amz-security-token"), token->second))) {
+        throw s3_error(status::bad_request, "InvalidToken", "The provided token is malformed or otherwise invalid.");
     }
     if (auth.service != "s3") {
         throw malformed_authorization(fmt::format("the service '{}' is wrong; expecting 's3'", auth.service));
@@ -2012,8 +2017,10 @@ facade_type make_facade_type() {
         .add_options = [] (bpo::options_description& opts) {
             opts.add_options()
                 ("s3-key", bpo::value<std::vector<std::string>>(),
-                    "An access key that requests may be signed with (SigV4), as <access-key>:<secret>; may be given "
-                    "several times. Without any, requests are not authenticated")
+                    "An access key that requests may be signed with (SigV4), as <access-key>:<secret>, or as "
+                    "<access-key>:<secret>:<session-token> for temporary credentials, whose requests must carry the "
+                    "token in x-amz-security-token; may be given several times. Without any, requests are not "
+                    "authenticated")
                 ("s3-region", bpo::value<std::string>(),
                     "The region that requests must be signed for; any if not given");
         },
@@ -2022,10 +2029,19 @@ facade_type make_facade_type() {
             if (opts.contains("s3-key")) {
                 for (auto& k : opts["s3-key"].as<std::vector<std::string>>()) {
                     auto colon = k.find(':');
-                    if (colon == 0 || colon == std::string::npos || colon + 1 == k.size()) {
-                        throw std::invalid_argument(fmt::format("--s3-key {} is not <access-key>:<secret>", k));
+                    auto token_colon = colon == std::string::npos ? colon : k.find(':', colon + 1);
+                    auto secret_end = token_colon == std::string::npos ? k.size() : token_colon;
+                    if (colon == 0 || colon == std::string::npos || colon + 1 == secret_end || token_colon + 1 == k.size()) {
+                        throw std::invalid_argument(fmt::format(
+                                "--s3-key {} is not <access-key>:<secret> or <access-key>:<secret>:<session-token>", k));
                     }
-                    auth.keys[sstring(k.substr(0, colon))] = sstring(k.substr(colon + 1));
+                    auto access_key = sstring(k.substr(0, colon));
+                    auth.keys[access_key] = sstring(k.substr(colon + 1, secret_end - colon - 1));
+                    if (token_colon != std::string::npos) {
+                        auth.tokens[access_key] = sstring(k.substr(token_colon + 1));
+                    } else {
+                        auth.tokens.erase(access_key);
+                    }
                 }
             }
             if (opts.contains("s3-region")) {
