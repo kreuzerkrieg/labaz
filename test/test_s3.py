@@ -8,7 +8,9 @@ in test_objects.py."""
 import base64
 import datetime
 import hashlib
+import http.client
 import os
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 import boto3
@@ -101,6 +103,67 @@ def test_if_none_match_star(s3):
     s3.put_object(Bucket="bkt", Key="k", Body=b"1", IfNoneMatch="*")
     expect_error("PreconditionFailed", 412, s3.put_object, Bucket="bkt", Key="k", Body=b"2", IfNoneMatch="*")
     assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"1"
+
+
+@pytest.mark.parametrize("exists, conditions, error", [
+    (True, {"IfMatch": "ETAG"}, None),
+    (True, {"IfMatch": "*"}, None),
+    (True, {"IfMatch": '"other"'}, ("PreconditionFailed", 412)),
+    (False, {"IfMatch": "*"}, ("NoSuchKey", 404)),
+    (False, {"IfMatch": '"other"'}, ("NoSuchKey", 404)),
+    (True, {"IfNoneMatch": "ETAG"}, ("PreconditionFailed", 412)),
+    (True, {"IfNoneMatch": '"other"'}, None),
+    (False, {"IfNoneMatch": '"other"'}, None),
+])
+@pytest.mark.parametrize("write", ["put", "copy", "complete"])
+def test_conditional_write(s3, write, exists, conditions, error):
+    """If-Match and If-None-Match, of the key's ETag, another one or *."""
+    s3.put_object(Bucket="bkt", Key="src", Body=b"new")
+    etag = s3.put_object(Bucket="bkt", Key="k", Body=b"old")["ETag"] if exists else '"none"'
+    if not exists:
+        s3.delete_object(Bucket="bkt", Key="k")
+    conditions = {k: etag if v == "ETAG" else v for k, v in conditions.items()}
+    if write == "put":
+        def do():
+            s3.put_object(Bucket="bkt", Key="k", Body=b"new", **conditions)
+    elif write == "copy":
+        def do():
+            s3.copy_object(Bucket="bkt", Key="k", CopySource="bkt/src", **conditions)
+    else:
+        u, listed = upload(s3, "k", [b"new"])
+
+        def do():
+            return complete(s3, "k", u, listed, **conditions)
+    if error:
+        expect_error(*error, do)
+        if exists:
+            assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"old"
+    else:
+        first = do()
+        assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"new"
+        if write == "complete":
+            # A retry gets the same reply, though the key is no longer what
+            # the conditions held for.
+            assert do()["ETag"] == first["ETag"]
+
+
+def test_conditional_put_large_body(s3_url):
+    """A failed condition is reported once the body is read, so a client
+    that sends all of it before reading the reply gets the 412."""
+    requests.put(f"{s3_url}/bkt")
+    requests.put(f"{s3_url}/bkt/k", data=b"old")
+    # Unlike requests, http.client gives up on a reply that comes before
+    # the body is sent.
+    conn = http.client.HTTPConnection(urllib.parse.urlsplit(s3_url).netloc)
+    conn.request("PUT", "/bkt/k", body=b"x" * (16 << 20), headers={"If-Match": '"other"'})
+    assert conn.getresponse().status == 412
+
+
+def test_conditional_copy_checks_request_first(s3):
+    """An invalid copy is refused as such, whatever its conditions."""
+    s3.put_object(Bucket="bkt", Key="k", Body=b"x")
+    expect_error("InvalidRequest", 400, s3.copy_object, Bucket="bkt", Key="k", CopySource="bkt/k",
+                 IfMatch='"other"')
 
 
 def test_key_too_long(s3):
@@ -1068,8 +1131,6 @@ def test_error_reply(s3_url, s3):
     ("GET", "/bkt/k?tagging&versionId=1", {}),
     ("DELETE", "/bkt/k?tagging&versionId=1", {}),
     ("PUT", "/bkt/k", {"x-amz-copy-source": "/bkt/k?versionId=1", "x-amz-metadata-directive": "REPLACE"}),
-    ("PUT", "/bkt/k", {"If-Match": '"x"'}),
-    ("PUT", "/bkt/k", {"If-None-Match": '"x"'}),
     ("PUT", "/bkt/k", {"x-amz-content-sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"}),
     ("PUT", "/bkt/k", {"Content-Encoding": "aws-chunked"}),
     ("GET", "/bkt?uploads", {}),

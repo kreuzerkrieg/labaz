@@ -332,16 +332,6 @@ static void reject_query_params(const request& req, std::initializer_list<std::s
     }
 }
 
-// Fails requests with any of the headers, which select features that are
-// not implemented.
-static void reject_headers(const request& req, std::initializer_list<std::string_view> headers) {
-    for (auto h : headers) {
-        if (req._headers.contains(sstring(h))) {
-            throw not_implemented(fmt::format("The '{}' header", h));
-        }
-    }
-}
-
 static user_metadata metadata_from_headers(const request& req) {
     user_metadata ret;
     for_each_prefixed_header(req, meta_header_prefix, [&] (const sstring& k, const sstring& value) {
@@ -395,20 +385,6 @@ static object_tags tags_from_headers(const request& req) {
         add_tag(tags, std::move(key), std::move(value));
     }
     return tags;
-}
-
-// The precondition of a write: only If-None-Match: * (the key must not
-// exist) is supported.
-static precondition write_precondition(const request& req) {
-    reject_headers(req, {"If-Match"});
-    precondition pre;
-    if (req._headers.contains("If-None-Match")) {
-        if (req.get_header("If-None-Match") != "*") {
-            throw not_implemented("An If-None-Match header other than '*'");
-        }
-        pre.generation_match = 0;
-    }
-    return pre;
 }
 
 // An algorithm of the x-amz-checksum-* headers, by its name in them
@@ -1545,7 +1521,6 @@ private:
     future<std::unique_ptr<reply>> put_whole_object(request& req, std::unique_ptr<reply> rep) {
         reject_query_params(req, {"acl", "legal-hold", "retention"});
         check_plain_body(req);
-        auto pre = write_precondition(req);
         auto sums = upload_checksums_from_headers(req);
         object_attrs attrs;
         attrs.metadata = metadata_from_headers(req);
@@ -1565,6 +1540,9 @@ private:
                 auto in = make_verifying_stream(*req.content_stream, std::move(sums.expected));
                 co_await _storage.write_part(bucket, key, id, 1, in);
             }
+            // Checked once the body is read, so that a client sending all
+            // of it before reading the reply gets the failure, not a reset.
+            auto pre = co_await write_precondition(req, bucket, key);
             info = co_await _storage.commit_session(bucket, key, id, {1}, pre, upload_kind::single);
         } catch (...) {
             ex = std::current_exception();
@@ -1581,6 +1559,48 @@ private:
             add_checksum_headers(*rep, *c);
         }
         co_return empty_reply(std::move(rep), status::ok);
+    }
+
+    future<std::optional<object_info>> head_if_exists(const sstring& bucket, const sstring& key) {
+        auto f = co_await coroutine::as_future(_storage.head_object(bucket, key));
+        if (f.failed()) {
+            auto ex = f.get_exception();
+            if (!is_storage_error(ex, errc::no_such_key)) {
+                std::rethrow_exception(ex);
+            }
+            co_return std::nullopt;
+        }
+        co_return f.get();
+    }
+
+    // The precondition of a write of the key, from If-Match and
+    // If-None-Match. An ETag is resolved to the generation that has it,
+    // which the write is conditioned on, so that a change in between fails
+    // the write too.
+    future<precondition> write_precondition(const request& req, const sstring& bucket, const sstring& key) {
+        bool if_match = req._headers.contains("If-Match");
+        bool if_none_match = req._headers.contains("If-None-Match");
+        precondition pre;
+        if (!if_match && (!if_none_match || req.get_header("If-None-Match") == "*")) {
+            if (if_none_match) {
+                pre.generation_match = 0;
+            }
+            co_return pre;
+        }
+        auto info = co_await head_if_exists(bucket, key);
+        if (!info) {
+            if (if_match) {
+                throw storage_error(errc::no_such_key, "no such key");
+            }
+            pre.generation_match = 0;
+            co_return pre;
+        }
+        if ((if_match && !etag_listed(req.get_header("If-Match"), etag(*info), false))
+                || (if_none_match && etag_listed(req.get_header("If-None-Match"), etag(*info), true))) {
+            throw storage_error(errc::precondition_failed, "precondition failed");
+        }
+        pre.generation_match = info->generation;
+        co_return pre;
     }
 
     // The version of a copy's source to copy, which the
@@ -1603,7 +1623,6 @@ private:
         auto bucket = bucket_param(req);
         auto key = key_param(req);
         auto src = copy_source(req);
-        auto pre = write_precondition(req);
         auto directive = req.get_header("x-amz-metadata-directive");
         if (!directive.empty() && directive != "COPY" && directive != "REPLACE") {
             throw invalid_argument("Unknown metadata directive.");
@@ -1625,6 +1644,7 @@ private:
                                   "or encryption attributes.");
         }
         auto alg = requested_algorithm(req);
+        auto pre = co_await write_precondition(req, bucket, key);
 
         object_info info;
         for (;;) {
@@ -1844,7 +1864,6 @@ private:
     }
 
     future<std::unique_ptr<reply>> complete_multipart_upload(request& req, std::unique_ptr<reply> rep) {
-        auto pre = write_precondition(req);
         auto bucket = bucket_param(req);
         auto key = key_param(req);
         auto id = req.get_query_param("uploadId");
@@ -1859,7 +1878,9 @@ private:
         }
 
         // A completed upload is no session any more, and completing it
-        // again gets the same reply from the storage.
+        // again gets the same reply from the storage, whatever the object
+        // it made says to the conditions.
+        precondition pre;
         auto f = co_await coroutine::as_future(_storage.describe_session(bucket, key, id));
         if (f.failed()) {
             auto ex = f.get_exception();
@@ -1872,6 +1893,7 @@ private:
             }
         } else {
             check_completed_parts(req, f.get(), parts);
+            pre = co_await write_precondition(req, bucket, key);
         }
 
         auto info = co_await _storage.commit_session(bucket, key, id, std::move(numbers), pre, upload_kind::multipart);
