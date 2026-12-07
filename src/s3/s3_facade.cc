@@ -680,6 +680,8 @@ static object_tags parse_tagging(std::string_view body) {
 struct objects_to_delete {
     bool quiet;
     std::vector<sstring> keys;
+    // The ETag each key must have to be deleted, if any.
+    std::vector<std::optional<sstring>> etags;
 };
 
 // Parses a DeleteObjects request body.
@@ -693,18 +695,20 @@ static objects_to_delete parse_objects_to_delete(std::string_view body) {
     if (!root) {
         throw malformed_xml();
     }
-    objects_to_delete ret{root.child("Quiet").text().as_bool(), {}};
+    objects_to_delete ret{root.child("Quiet").text().as_bool(), {}, {}};
     for (auto o : root.children("Object")) {
         auto key = o.child("Key");
         if (!key) {
             throw malformed_xml();
         }
-        for (auto name : {"VersionId", "ETag", "LastModifiedTime", "Size"}) {
+        for (auto name : {"VersionId", "LastModifiedTime", "Size"}) {
             if (o.child(name)) {
                 throw not_implemented(fmt::format("The {} of an object to delete", name));
             }
         }
         ret.keys.emplace_back(key.child_value());
+        auto tag = o.child("ETag");
+        ret.etags.push_back(tag ? std::optional<sstring>(tag.child_value()) : std::nullopt);
     }
     if (ret.keys.empty() || ret.keys.size() > max_delete_keys) {
         throw malformed_xml();
@@ -1283,7 +1287,7 @@ private:
         std::vector<std::optional<s3_error>> errors(objects.keys.size());
         co_await max_concurrent_for_each(std::views::iota(size_t(0), objects.keys.size()), delete_concurrency,
                 [&] (size_t i) -> future<> {
-            errors[i] = co_await delete_key(bucket, objects.keys[i]);
+            errors[i] = co_await delete_key(bucket, objects.keys[i], objects.etags[i]);
         });
 
         xml_writer w;
@@ -1303,10 +1307,13 @@ private:
         co_return xml_reply(std::move(rep), w);
     }
 
-    future<std::optional<s3_error>> delete_key(const sstring& bucket, const sstring& key) {
+    future<std::optional<s3_error>> delete_key(const sstring& bucket, const sstring& key,
+                                               const std::optional<sstring>& if_match) {
         try {
             check_key(key);
-            co_await _storage.delete_object(bucket, key);
+            if (auto pre = co_await delete_precondition(bucket, key, if_match)) {
+                co_await _storage.delete_object(bucket, key, *pre);
+            }
         } catch (const s3_error& e) {
             co_return e;
         } catch (const storage_error& e) {
@@ -1601,6 +1608,23 @@ private:
         co_return pre;
     }
 
+    // The precondition to delete the key with, given the ETag it must have;
+    // nullopt if there is no such key, which is deleted then.
+    future<std::optional<precondition>> delete_precondition(const sstring& bucket, const sstring& key,
+                                                            const std::optional<sstring>& if_match) {
+        if (!if_match) {
+            co_return precondition{};
+        }
+        auto info = co_await head_if_exists(bucket, key);
+        if (!info) {
+            co_return std::nullopt;
+        }
+        if (!etag_listed(*if_match, etag(*info), false)) {
+            throw storage_error(errc::precondition_failed, "precondition failed");
+        }
+        co_return precondition{.generation_match = info->generation};
+    }
+
     // The version of a copy's source to copy, which the
     // x-amz-copy-source-if-* conditions hold for.
     future<object_info> copy_source_info(const request& req, const sstring& bucket, const sstring& key) {
@@ -1690,7 +1714,15 @@ private:
     future<std::unique_ptr<reply>> delete_whole_object(request& req, std::unique_ptr<reply> rep) {
         reject_query_params(req, {"tagging", "versionId"});
         try {
-            co_await _storage.delete_object(bucket_param(req), key_param(req));
+            auto bucket = bucket_param(req);
+            auto key = key_param(req);
+            std::optional<sstring> if_match;
+            if (req._headers.contains("If-Match")) {
+                if_match = req.get_header("If-Match");
+            }
+            if (auto pre = co_await delete_precondition(bucket, key, if_match)) {
+                co_await _storage.delete_object(bucket, key, *pre);
+            }
         } catch (const storage_error& e) {
             // Deleting a key that does not exist succeeds.
             if (e.code() != errc::no_such_key) {

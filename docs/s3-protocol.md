@@ -78,7 +78,7 @@ Every reply has an `x-amz-request-id` header. Replies to `HEAD` have no body.
 | PutObject | `PUT /{bucket}/{key}` | `x-amz-meta-*`, `x-amz-tagging` (below), checksums (below), conditions (below) |
 | GetObject | `GET /{bucket}/{key}` | a single `Range: bytes=...`; an unparsable `Range` is ignored, as S3 does; conditions (below) |
 | HeadObject | `HEAD /{bucket}/{key}` | the same headers as GetObject, `Range` and conditions included |
-| DeleteObject | `DELETE /{bucket}/{key}` | 204, also if the key does not exist |
+| DeleteObject | `DELETE /{bucket}/{key}` | 204, also if the key does not exist; `If-Match` (below) |
 | CopyObject | `PUT /{bucket}/{key}` with `x-amz-copy-source` | see below |
 | DeleteObjects | `POST /{bucket}?delete` | see below |
 | GetObjectTagging | `GET /{bucket}/{key}?tagging` | see below |
@@ -110,7 +110,8 @@ above. `If-Match` on a key that does not exist gives `404 NoSuchKey`, and
 otherwise, like `If-None-Match` on a key that exists, `412
 PreconditionFailed` when it fails. The write is conditioned on the version
 the condition held for, so a change of the key in between fails it with
-`412` too.
+`412` too. DeleteObject takes `If-Match` alike, but a key that does not
+exist is deleted, as without it.
 
 CopyObject copies an object of any bucket; a `versionId` of it fails with
 `NotImplemented`. `x-amz-copy-source` is `[/]bucket/key`, URL-encoded.
@@ -140,8 +141,9 @@ DeleteObjects deletes up to 1000 keys as DeleteObject does, so a key that
 does not exist is deleted too. The request needs `Content-MD5` or an
 `x-amz-checksum-<algorithm>` of its body (`InvalidRequest`), which is
 verified (`BadDigest`). A body that does not parse, lists no keys or more
-than 1000 fails with `MalformedXML`; a `VersionId`, `ETag`,
-`LastModifiedTime` or `Size` of an object fails with `NotImplemented`. A key
+than 1000 fails with `MalformedXML`; a `VersionId`, `LastModifiedTime` or
+`Size` of an object fails with `NotImplemented`. An object's `ETag` deletes
+it only if it has that ETag, as DeleteObject's `If-Match` does. A key
 that cannot be deleted (one ending with `/`, or too long) gets an `Error`
 entry of its own in the `DeleteResult`, and the others are deleted still.
 With `Quiet`, only the errors are listed.
