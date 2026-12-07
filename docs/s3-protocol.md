@@ -104,13 +104,13 @@ object's `ETag` and `Last-Modified`. Entity tags may be listed, `*`, weak
 any of HTTP's three formats, compared at the one-second resolution of
 `Last-Modified`, and a date that does not parse is ignored.
 
-CopyObject copies an object of the same bucket; a source in another bucket,
-or a `versionId` of it, fails with `NotImplemented`. `x-amz-copy-source` is
-`[/]bucket/key`, URL-encoded.
+CopyObject copies an object of any bucket; a `versionId` of it fails with
+`NotImplemented`. `x-amz-copy-source` is `[/]bucket/key`, URL-encoded.
 
 - `x-amz-metadata-directive`: `COPY` (the default) keeps the source's
   `x-amz-meta-*`, ignoring the request's; `REPLACE` takes the request's.
-  Copying an object onto itself requires `REPLACE` (`InvalidRequest`).
+  Copying an object onto itself (the same bucket and key) requires
+  `REPLACE` (`InvalidRequest`).
 - `x-amz-tagging-directive`, likewise: `COPY` keeps the source's tags,
   ignoring `x-amz-tagging`; `REPLACE` takes the request's.
 - The copy is a new single upload, so its `ETag` is the MD5 of its data,
@@ -170,8 +170,8 @@ with the listed ETags and checksums (`InvalidPart`), and all but the last
 have at least 5 MiB (`EntityTooSmall`). Parts uploaded but not listed are
 dropped. Completing a completed upload again gives the same reply.
 
-UploadPartCopy makes a part of an object of the same bucket, as CopyObject
-copies one (the source, its conditions, another bucket or version), or of
+UploadPartCopy makes a part of an object of any bucket, as CopyObject
+copies one (the source, its conditions, a version), or of
 `x-amz-copy-source-range: bytes=first-last` of it. Both offsets are
 required, and a range that is not within the source fails with
 `InvalidArgument`. The part has the checksums of its upload. The reply is a
@@ -216,7 +216,6 @@ in byte order. Entries have `Key`, `LastModified`, `ETag`, `Size`,
 
 - Signature Version 2, presigned URLs, temporary credentials and aws-chunked
   request bodies.
-- Copying from another bucket.
 - ListMultipartUploads: the storage does not list sessions.
 - Versioning and every other bucket sub-resource.
 - Conditional writes other than `If-None-Match: *`, `response-*` overrides,
