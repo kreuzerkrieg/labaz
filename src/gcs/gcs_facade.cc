@@ -257,6 +257,13 @@ static void check_read_conditions(const request& req, const object_info& info) {
     }
 }
 
+// The checksums of the object resource's members, and the X-Goog-Hash
+// names of them.
+static constexpr std::array<std::tuple<const char*, const char*, checksum_algorithm>, 2> resource_checksums = {{
+    {"md5Hash", "md5", checksum_algorithm::md5},
+    {"crc32c", "crc32c", checksum_algorithm::crc32c},
+}};
+
 // What an upload request's JSON object resource says, of what is kept.
 struct object_resource {
     sstring name;
@@ -304,7 +311,7 @@ static object_resource to_object_resource(const rapidjson::Value& doc) {
                     sstring(m.value.GetString(), m.value.GetStringLength());
         }
     }
-    for (auto [member, alg] : {std::pair{"md5Hash", checksum_algorithm::md5}, std::pair{"crc32c", checksum_algorithm::crc32c}}) {
+    for (auto [member, _, alg] : resource_checksums) {
         if (auto it = doc.FindMember(member); it != doc.MemberEnd() && !it->value.IsNull()) {
             auto value = it->value.IsString() ? from_base64(it->value.GetString()) : std::nullopt;
             if (!value) {
@@ -314,6 +321,59 @@ static object_resource to_object_resource(const rapidjson::Value& doc) {
         }
     }
     return ret;
+}
+
+// The checksums a resumable upload must have: those of the object resource
+// it was started with, which its session URI carries, and those of the
+// X-Goog-Hash of the request that completes it.
+static std::vector<std::pair<checksum_algorithm, sstring>> resumable_checksums(const request& req) {
+    std::vector<std::pair<checksum_algorithm, sstring>> ret;
+    for (auto [member, _, alg] : resource_checksums) {
+        if (req.has_query_param(member)) {
+            auto value = from_base64(req.get_query_param(member));
+            if (!value) {
+                throw invalid(fmt::format("Invalid value for {}", member));
+            }
+            ret.emplace_back(alg, std::move(*value));
+        }
+    }
+    auto header = req.get_header("X-Goog-Hash");
+    std::string_view hashes = header;
+    while (!hashes.empty()) {
+        auto comma = hashes.find(',');
+        auto hash = hashes.substr(0, comma);
+        hashes.remove_prefix(comma == std::string_view::npos ? hashes.size() : comma + 1);
+        auto eq = hash.find('=');
+        auto name = hash.substr(0, eq);
+        name.remove_prefix(std::min(name.find_first_not_of(' '), name.size()));
+        auto it = std::ranges::find_if(resource_checksums, [name] (auto& c) { return std::get<1>(c) == name; });
+        auto value = eq == std::string_view::npos ? std::nullopt : from_base64(hash.substr(eq + 1));
+        if (it == resource_checksums.end() || !value) {
+            throw invalid(fmt::format("Invalid X-Goog-Hash: {}", hash));
+        }
+        ret.emplace_back(std::get<2>(*it), std::move(*value));
+    }
+    return ret;
+}
+
+// What is wrong with the checksums of an upload's data, if anything.
+static std::optional<gcs_error> checksum_error(const session_info& session,
+                                               const std::vector<std::pair<checksum_algorithm, sstring>>& expected) {
+    auto sums = concatenated_checksums(session.parts, object_checksums_kept);
+    if (session.md5) {
+        sums.try_emplace(checksum_algorithm::md5, *session.md5);
+    }
+    for (auto& [alg, value] : expected) {
+        auto it = sums.find(alg);
+        if (it == sums.end()) {
+            return not_implemented(fmt::format("The {} of the upload's data is unknown", to_string(alg)));
+        }
+        if (it->second != value) {
+            return invalid(fmt::format("The {} of the data does not match: {} given, {} computed",
+                                       to_string(alg), to_base64(value), to_base64(it->second)));
+        }
+    }
+    return std::nullopt;
 }
 
 static object_resource parse_object_resource(std::string_view body) {
@@ -1198,9 +1258,6 @@ private:
     future<std::unique_ptr<reply>> start_resumable_upload(request& req, std::unique_ptr<reply> rep) {
         auto pre = write_precondition(req);
         auto res = parse_object_resource(co_await util::read_entire_stream_contiguous(*req.content_stream));
-        if (!res.expected.empty()) {
-            throw not_implemented("Checksums of a resumable upload");
-        }
         auto bucket = bucket_param(req);
         auto name = upload_name(req, res);
         auto id = co_await _storage.open_session(bucket, name, upload_attrs(std::move(res.metadata)));
@@ -1208,6 +1265,11 @@ private:
                                     base_url(req), bucket, url_encode(name, false), url_encode(id, false));
         if (pre.generation_match) {
             location += fmt::format("&ifGenerationMatch={}", *pre.generation_match);
+        }
+        for (auto [member, _, alg] : resource_checksums) {
+            if (auto it = res.expected.find(alg); it != res.expected.end()) {
+                location += fmt::format("&{}={}", member, url_encode(to_base64(it->second), false));
+            }
         }
         rep->add_header("Location", sstring(location));
         co_return empty_reply(std::move(rep), status::ok);
@@ -1270,6 +1332,7 @@ private:
             held += p.size;
         }
         unsigned parts = session.parts.size();
+        auto expected = resumable_checksums(req);
 
         if (cr.first) {
             if (*cr.first != held) {
@@ -1279,7 +1342,7 @@ private:
             if (!last && length % chunk_granularity) {
                 throw invalid(fmt::format("A chunk but the last must be a multiple of {} bytes", chunk_granularity));
             }
-            co_await _storage.write_part(bucket, name, id, ++parts, *req.content_stream);
+            session.parts.push_back(co_await _storage.write_part(bucket, name, id, ++parts, *req.content_stream));
             held += length;
         }
         if (!cr.total || *cr.total != held) {
@@ -1291,6 +1354,15 @@ private:
                 rep->add_header("Range", sstring(fmt::format("bytes=0-{}", held - 1)));
             }
             co_return empty_reply(std::move(rep), status::permanent_redirect);
+        }
+        if (!expected.empty()) {
+            session = co_await _storage.describe_session(bucket, name, id);
+        }
+        if (auto err = checksum_error(session, expected)) {
+            // Report the mismatch, not a failure to clean up after it.
+            auto f = co_await coroutine::as_future(_storage.abort_session(bucket, name, id));
+            f.ignore_ready_future();
+            throw *err;
         }
         std::vector<unsigned> numbers;
         for (unsigned n = 1; n <= parts; n++) {
