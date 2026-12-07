@@ -7,6 +7,7 @@
 
 #include "gcs/gcs_facade.hh"
 
+#include <algorithm>
 #include <charconv>
 #include <random>
 #include <ranges>
@@ -184,6 +185,144 @@ static void reject_query_params(const request& req, std::initializer_list<std::s
             throw not_implemented(fmt::format("The '{}' parameter", p));
         }
     }
+}
+
+// A matchGlob, compiled once for all the names a listing tests.
+struct glob_node;
+using glob = std::vector<glob_node>;
+
+struct glob_node {
+    enum class kind { literal, any, star, globstar, set, alternatives };
+    kind k;
+    char c = 0;
+    bool negated = false;
+    std::vector<std::pair<char, char>> ranges;
+    std::vector<glob> alternatives;
+};
+
+// Compiles `p` from `i` up to its end, or, inside braces, up to the `,` or
+// `}` that ends the alternative.
+static glob compile_glob(std::string_view p, size_t& i, bool nested) {
+    glob g;
+    while (i < p.size() && !(nested && (p[i] == ',' || p[i] == '}'))) {
+        auto rest = p.substr(i);
+        if (rest.starts_with("**")) {
+            g.push_back({glob_node::kind::globstar});
+            i += 2;
+        } else if (rest[0] == '*') {
+            g.push_back({glob_node::kind::star});
+            i++;
+        } else if (rest[0] == '?') {
+            g.push_back({glob_node::kind::any});
+            i++;
+        } else if (rest[0] == '[') {
+            // A ] right after the [ or [! is a member.
+            bool negated = rest.starts_with("[!");
+            auto close = rest.find(']', negated ? 3 : 2);
+            if (close == std::string_view::npos) {
+                throw invalid(fmt::format("Invalid matchGlob: {}", p));
+            }
+            glob_node n{glob_node::kind::set};
+            n.negated = negated;
+            auto set = rest.substr(negated ? 2 : 1, close - (negated ? 2 : 1));
+            for (size_t j = 0; j < set.size(); j++) {
+                if (j + 2 < set.size() && set[j + 1] == '-') {
+                    n.ranges.emplace_back(set[j], set[j + 2]);
+                    j += 2;
+                } else {
+                    n.ranges.emplace_back(set[j], set[j]);
+                }
+            }
+            g.push_back(std::move(n));
+            i += close + 1;
+        } else if (rest[0] == '{') {
+            glob_node n{glob_node::kind::alternatives};
+            i++;
+            do {
+                n.alternatives.push_back(compile_glob(p, i, true));
+                if (i == p.size()) {
+                    throw invalid(fmt::format("Invalid matchGlob: {}", p));
+                }
+            } while (p[i++] == ',');
+            g.push_back(std::move(n));
+        } else {
+            g.push_back({glob_node::kind::literal, rest[0]});
+            i++;
+        }
+    }
+    return g;
+}
+
+static glob compile_glob(std::string_view p) {
+    size_t i = 0;
+    return compile_glob(p, i, false);
+}
+
+// What follows an alternative: the rest of each enclosing pattern.
+struct glob_rest {
+    const glob& g;
+    size_t i;
+    const glob_rest* next;
+};
+
+// Whether the name matches the glob from node `i` on, followed by `next`:
+// `*` is any characters but `/`, `**` any characters (and `**/` also no
+// directory), `?` a character but `/`, `[...]` and `[!...]` a character of
+// a set, and `{a,b}` either of the patterns.
+static bool glob_match(const glob& g, size_t i, std::string_view s, const glob_rest* next = nullptr) {
+    for (; i < g.size(); i++) {
+        const auto& n = g[i];
+        switch (n.k) {
+        case glob_node::kind::literal:
+            if (s.empty() || s[0] != n.c) {
+                return false;
+            }
+            s.remove_prefix(1);
+            break;
+        case glob_node::kind::any:
+            if (s.empty() || s[0] == '/') {
+                return false;
+            }
+            s.remove_prefix(1);
+            break;
+        case glob_node::kind::set: {
+            if (s.empty()) {
+                return false;
+            }
+            bool in = std::ranges::any_of(n.ranges, [c = s[0]] (auto r) { return r.first <= c && c <= r.second; });
+            if (in == n.negated) {
+                return false;
+            }
+            s.remove_prefix(1);
+            break;
+        }
+        case glob_node::kind::star:
+            for (size_t j = 0; ; j++) {
+                if (glob_match(g, i + 1, s.substr(j), next)) {
+                    return true;
+                }
+                if (j == s.size() || s[j] == '/') {
+                    return false;
+                }
+            }
+        case glob_node::kind::globstar:
+            if (i + 1 < g.size() && g[i + 1].k == glob_node::kind::literal && g[i + 1].c == '/'
+                    && glob_match(g, i + 2, s, next)) {
+                return true;
+            }
+            for (size_t j = 0; j <= s.size(); j++) {
+                if (glob_match(g, i + 1, s.substr(j), next)) {
+                    return true;
+                }
+            }
+            return false;
+        case glob_node::kind::alternatives: {
+            glob_rest rest{g, i + 1, next};
+            return std::ranges::any_of(n.alternatives, [&] (const glob& a) { return glob_match(a, 0, s, &rest); });
+        }
+        }
+    }
+    return next ? glob_match(next->g, next->i, s, next->next) : s.empty();
 }
 
 // The scheme and host the client reached the server at, for links back.
@@ -843,7 +982,6 @@ private:
     // Objects
 
     future<std::unique_ptr<reply>> list_objects(request& req, std::unique_ptr<reply> rep) {
-        reject_query_params(req, {"endOffset", "matchGlob"});
         for (auto flag : {"versions", "includeTrailingDelimiter", "includeFoldersAsPrefixes", "softDeleted"}) {
             if (req.get_query_param(flag) == "true") {
                 throw not_implemented(fmt::format("The '{}' parameter", flag));
@@ -869,6 +1007,12 @@ private:
         } else if (req.has_query_param("startOffset")) {
             lr.after = req.get_query_param("startOffset");
             lr.inclusive = true;
+        }
+        lr.before = req.get_query_param("endOffset");
+        if (req.has_query_param("matchGlob")) {
+            lr.filter = [g = compile_glob(req.get_query_param("matchGlob"))] (std::string_view name) {
+                return glob_match(g, 0, name);
+            };
         }
 
         auto res = co_await list_delimited(_storage, lr);
