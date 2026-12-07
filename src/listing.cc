@@ -28,8 +28,14 @@ public:
     explicit lister(const list_request& lr) : _lr(lr) {}
 
     // Adds the object, or its common prefix. Returns false when the
-    // listing is full.
+    // listing is full, or has reached `before`.
     bool add(object_info o) {
+        if (!_lr.before.empty() && !(o.key < _lr.before)) {
+            return false;
+        }
+        if (_lr.filter && !_lr.filter(o.key)) {
+            return true;
+        }
         std::optional<sstring> common;
         if (!_lr.delimiter.empty()) {
             auto pos = o.key.find(_lr.delimiter, _lr.prefix.size());
