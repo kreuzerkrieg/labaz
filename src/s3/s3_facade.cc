@@ -1155,8 +1155,11 @@ static std::optional<sstring> authenticate(const request& req, const auth_config
 // Handlers
 //
 
+class mock_policy_handler;
+
 // Authenticates and runs a request, and renders errors as S3 error replies.
 class s3_handler final : public httpd::handler_base {
+    friend class mock_policy_handler;
 public:
     using func_type = std::function<future<std::unique_ptr<reply>>(request&, std::unique_ptr<reply>)>;
 
@@ -1239,6 +1242,82 @@ public:
     }
 };
 
+// Arms faults as ScyllaDB's S3 mock server (test/pylib/s3_server_mock.py)
+// does, so that the tests written against it run against Labaz: a
+// PUT /?Key=/<bucket>/<key>&Policy=<n> sets the object's policy, which
+// replaces the one it had. The policies, and what they fail:
+//
+//   0  success: nothing
+//   1  retryable failure, once: CompleteMultipartUpload with an
+//      InternalError in a 200 reply, and the key in a DeleteObjects
+//   2  non-retryable failure, always: CompleteMultipartUpload with an
+//      InvalidAction in a 200 reply, AbortMultipartUpload with a 404, and
+//      the key in a DeleteObjects with AccessDenied
+//   3  retryable failure, always: as 1
+//
+// Unauthenticated, as the control path is.
+class mock_policy_handler final : public httpd::handler_base {
+    fault_injector& _faults;
+
+    static constexpr auto internal_error_message = "We encountered an internal error. Please try again.";
+
+    // The messages are the mock's, which tests compare.
+    static std::vector<fault_injector::rule> rules_of(const sstring& bucket, const sstring& key, int policy) {
+        using rule = fault_injector::rule;
+        std::optional<uint64_t> count = policy == 1 ? std::optional<uint64_t>(1) : std::nullopt;
+        auto make = [&] (fault_point p, std::optional<sstring> method, std::optional<sstring> query,
+                         int status, sstring code, sstring message) {
+            rule r;
+            r.point = p;
+            r.facade = "s3";
+            r.method = std::move(method);
+            r.bucket = bucket;
+            r.key = key;
+            r.query = std::move(query);
+            r.what.status = status;
+            r.what.code = std::move(code);
+            r.what.message = std::move(message);
+            r.what.in_200 = true;
+            r.remaining = count;
+            return r;
+        };
+        switch (policy) {
+        case 1:
+        case 3:
+            return {
+                make(fault_point::request, "POST", "uploadId", 500, "InternalError", internal_error_message),
+                make(fault_point::s3_delete_key, std::nullopt, std::nullopt, 500, "InternalError", internal_error_message),
+            };
+        case 2:
+            return {
+                make(fault_point::request, "POST", "uploadId", 400, "InvalidAction", "Something went terribly wrong"),
+                make(fault_point::request, "DELETE", "uploadId", 404, "NoSuchUpload", "The specified upload does not exist."),
+                make(fault_point::s3_delete_key, std::nullopt, std::nullopt, 403, "AccessDenied", "Access Denied"),
+            };
+        default:
+            return {};
+        }
+    }
+
+public:
+    explicit mock_policy_handler(fault_injector& faults) : _faults(faults) {}
+
+    future<std::unique_ptr<reply>> handle(const sstring&, std::unique_ptr<request> req, std::unique_ptr<reply> rep) override {
+        auto path = req->get_query_param("Key");
+        auto policy = req->get_query_param("Policy");
+        auto slash = path.find('/', 1);
+        if (!path.starts_with("/") || slash == sstring::npos || slash + 1 == path.size()
+                || policy.size() != 1 || policy[0] < '0' || policy[0] > '3') {
+            co_return s3_handler::error_reply(*req, s3_error(status::bad_request, "InvalidArgument",
+                    "Expected Key=/<bucket>/<key> and Policy=0..3"), sstring(fmt::to_string(next_request_id())));
+        }
+        auto bucket = path.substr(1, slash - 1);
+        auto key = path.substr(slash + 1);
+        co_await _faults.set_group(sstring(fmt::format("s3-mock:{}", path)), rules_of(bucket, key, policy[0] - '0'));
+        co_return empty_reply(std::move(rep), status::ok);
+    }
+};
+
 class s3_facade final : public facade {
     storage_service& _storage;
     auth_config _auth;
@@ -1252,6 +1331,7 @@ public:
         using enum httpd::operation_type;
 
         r.put(GET, "/", handler(&s3_facade::list_buckets));
+        r.put(PUT, "/", new mock_policy_handler(_faults));
 
         // Bucket rules go first: an object rule would match a bare bucket
         // path too, with an empty key.

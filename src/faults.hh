@@ -192,6 +192,9 @@ public:
     /// if a fault asked for it. Called where the data is sent.
     std::optional<uint64_t> take_truncation(const sstring& bucket, const sstring& key);
 
+    /// Replaces the rules of `group` with `rules`.
+    future<> set_group(sstring group, std::vector<rule> rules);
+
     /// Installs the control path, /__labaz/faults, into a facade's routes.
     void set_routes(seastar::httpd::routes& r);
 

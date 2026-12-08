@@ -335,6 +335,68 @@ def test_s3_fails_keys_of_a_delete_objects(server):
     assert [o["Key"] for o in s3.list_objects_v2(Bucket="bkt")["Contents"]] == ["b"]
 
 
+def mock_policy(server, path, policy) -> requests.Response:
+    return requests.put(f"{server.url('s3')}/?Key={path}&Policy={policy}")
+
+
+def complete(s3, key):
+    upload = s3.create_multipart_upload(Bucket="bkt", Key=key)["UploadId"]
+    part = s3.upload_part(Bucket="bkt", Key=key, UploadId=upload, PartNumber=1, Body=b"x")
+    return upload, lambda: s3.complete_multipart_upload(
+        Bucket="bkt", Key=key, UploadId=upload,
+        MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]})
+
+
+@pytest.mark.parametrize("policy, code, failures", [(1, "InternalError", 1), (3, "InternalError", None),
+                                                    (2, "InvalidAction", None)])
+def test_s3_mock_policies_fail_complete_multipart_upload(server, policy, code, failures):
+    import botocore
+    s3 = s3_client(server.url("s3"))
+    s3.create_bucket(Bucket="bkt")
+    assert mock_policy(server, "/bkt/k", policy).status_code == 200
+    _, do_complete = complete(s3, "k")
+    for _ in range(failures or 3):
+        # boto3 reads the error out of the 200 reply.
+        with pytest.raises(botocore.exceptions.ClientError) as e:
+            do_complete()
+        assert e.value.response["Error"]["Code"] == code
+    if failures:
+        do_complete()
+        assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"x"
+
+
+def test_s3_mock_policy_2_fails_abort_and_delete_objects(server):
+    import botocore
+    s3 = s3_client(server.url("s3"))
+    s3.create_bucket(Bucket="bkt")
+    s3.put_object(Bucket="bkt", Key="k", Body=b"x")
+    assert mock_policy(server, "/bkt/k", 2).status_code == 200
+    upload, _ = complete(s3, "k")
+    with pytest.raises(botocore.exceptions.ClientError) as e:
+        s3.abort_multipart_upload(Bucket="bkt", Key="k", UploadId=upload)
+    assert e.value.response["Error"]["Code"] == "NoSuchUpload"
+    r = s3.delete_objects(Bucket="bkt", Delete={"Objects": [{"Key": "k"}], "Quiet": True})
+    assert [(e["Key"], e["Code"]) for e in r["Errors"]] == [("k", "AccessDenied")]
+
+
+def test_s3_mock_policy_0_and_a_new_policy_replace_the_old(server):
+    assert mock_policy(server, "/bkt/k", 2).status_code == 200
+    assert len(server.state()["rules"]) == 3
+    assert mock_policy(server, "/bkt/k", 1).status_code == 200
+    assert len(server.state()["rules"]) == 2
+    assert mock_policy(server, "/bkt/other", 1).status_code == 200
+    assert mock_policy(server, "/bkt/k", 0).status_code == 200
+    assert {r["key"] for r in server.state()["rules"]} == {"other"}
+
+
+@pytest.mark.parametrize("query", ["Key=bkt/k&Policy=1", "Key=/bkt&Policy=1", "Key=/bkt/k&Policy=4",
+                                   "Key=/bkt/k", "Policy=1"])
+def test_s3_mock_policy_needs_a_key_and_a_policy(server, query):
+    r = requests.put(f"{server.url('s3')}/?{query}")
+    assert r.status_code == 400
+    assert "<Code>InvalidArgument</Code>" in r.text
+
+
 # GCS resumable uploads
 
 CHUNK = 256 << 10
