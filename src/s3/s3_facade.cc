@@ -2090,6 +2090,8 @@ facade_type make_facade_type() {
                     auth.keys[access_key] = sstring(k.substr(colon + 1, secret_end - colon - 1));
                     if (token_colon != std::string::npos) {
                         auth.tokens[access_key] = sstring(k.substr(token_colon + 1));
+                    } else {
+                        auth.tokens.erase(access_key);
                     }
                 }
             }

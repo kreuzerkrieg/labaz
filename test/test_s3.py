@@ -974,11 +974,12 @@ def test_put_tagging_checksum(s3_url, s3):
 
 @pytest.fixture
 def auth_url(run_labaz) -> str:
-    """A server that wants requests signed with one of two keys, or with a
+    """A server that wants requests signed with one of three keys, or with a
     key of temporary credentials and its session token, for us-east-1."""
     port = free_port()
     run_labaz(["--facade", f"s3:http={port}", "--s3-key", S3_KEY, "--s3-key", "other:se/cr+et",
-               "--s3-key", "temp:te/mp+secret:to/ken+=", "--s3-region", "us-east-1"])
+               "--s3-key", "temp:te/mp+secret:to/ken+=", "--s3-key", "was-temp:se/cr+et:to/ken",
+               "--s3-key", "was-temp:se/cr+et", "--s3-region", "us-east-1"])
     url = f"http://127.0.0.1:{port}"
     s3_client(url).create_bucket(Bucket="bkt")
     return url
@@ -1068,6 +1069,8 @@ def test_auth_session_token(auth_url):
     expect_error("InvalidAccessKeyId", 403, auth_client(auth_url, "temp", "te/mp+secret").list_buckets)
     expect_error("InvalidToken", 400, auth_client(auth_url, "temp", "te/mp+secret", token="nope").list_buckets)
     expect_error("InvalidToken", 400, auth_client(auth_url, token="to/ken+=").list_buckets)
+    # A key given again without a token has none.
+    auth_client(auth_url, "was-temp", "se/cr+et").list_buckets()
 
 
 def now_amz() -> str:

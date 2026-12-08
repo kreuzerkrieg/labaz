@@ -13,7 +13,8 @@ A request for something that is not supported fails with
 the facade check requests' Signature Version 4 `Authorization` header
 against those keys; every key may do everything. A key of temporary
 credentials is given as `<access-key>:<secret>:<session-token>`, and its
-requests must carry the token in `x-amz-security-token`. Without
+requests must carry the token in `x-amz-security-token`, so a secret
+cannot contain `:`. A key given again replaces the earlier one. Without
 `--s3-key`, requests are not authenticated and any client credentials
 work. `--s3-region <name>` makes requests signed for another region fail
 with `AuthorizationHeaderMalformed`; without it, any region goes.
