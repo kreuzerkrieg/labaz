@@ -83,6 +83,7 @@ def test_state_starts_empty(server):
     ('{"rules": [{"status": 99}]}', "bad status"),
     ('{"fuzz": {"probability": 2}}', "probability"),
     ('{"fuzz": {"actions": "unacknowledged"}}', "cannot take action"),
+    ('{"fuzz": {"actions": "ignore-range"}}', "cannot take action"),
 ])
 def test_bad_control_requests_are_refused(server, body, message):
     r = requests.post(server.url() + CONTROL, data=body)
@@ -146,6 +147,27 @@ def test_rules_match_query_parameter_values(server):
     assert requests.get(f"{url}/bkt/k").status_code == 200
     assert requests.get(f"{url}/bkt/k?v=1").status_code == 200
     assert requests.get(f"{url}/bkt/k?v=2").status_code == 503
+
+
+@pytest.mark.parametrize("facade, path", [("s3", "/bkt/k"), ("gcs", "/download/storage/v1/b/bkt/o/k?alt=media")])
+def test_ignore_range_answers_the_whole_object(server, facade, path):
+    data = bytes(range(256)) * 4
+    if facade == "s3":
+        url = server.url("s3")
+        requests.put(f"{url}/bkt").raise_for_status()
+        requests.put(f"{url}/bkt/k", data=data).raise_for_status()
+    else:
+        url = server.url("gcs")
+        requests.post(f"{url}/storage/v1/b?project=p", json={"name": "bkt"}).raise_for_status()
+        requests.post(f"{url}/upload/storage/v1/b/bkt/o?uploadType=media&name=k", data=data).raise_for_status()
+    server.arm({"facade": facade, "key": "k", "action": "ignore-range"})
+    r = requests.get(url + path, headers={"Range": "bytes=10-19"})
+    assert r.status_code == 200
+    assert r.content == data
+    assert server.state()["injected"]["ignore-range"] == 1
+    r = requests.get(url + path, headers={"Range": "bytes=10-19"})
+    assert r.status_code == 206
+    assert r.content == data[10:20]
 
 
 def test_error_after_applies_the_request(server):
