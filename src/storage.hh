@@ -120,6 +120,10 @@ struct session_info {
     object_attrs attrs;
     // Sealed parts, ordered by number.
     std::vector<part_info> parts;
+    // The MD5 of the parts' data, which their own MD5s do not give, if the
+    // attributes have MD5 and the parts were written in order, one after
+    // another, from part 1.
+    std::optional<sstring> md5;
 };
 
 /// A condition checked against the object's current version when a commit
