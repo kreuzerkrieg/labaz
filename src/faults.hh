@@ -202,6 +202,9 @@ public:
     /// as the fault is dropped when the handler returns.
     future<std::optional<uint64_t>> take_truncation(const seastar::http::request& req, uint64_t length);
 
+    /// Replaces the rules of `group` with `rules`.
+    future<> set_group(sstring group, std::vector<rule> rules);
+
     /// Installs the control path, /__labaz/faults, into a facade's routes.
     void set_routes(seastar::httpd::routes& r);
 
