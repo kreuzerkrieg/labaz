@@ -131,14 +131,18 @@ def test_conditional_write(s3, write, exists, conditions, error):
         u, listed = upload(s3, "k", [b"new"])
 
         def do():
-            complete(s3, "k", u, listed, **conditions)
+            return complete(s3, "k", u, listed, **conditions)
     if error:
         expect_error(*error, do)
         if exists:
             assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"old"
     else:
-        do()
+        first = do()
         assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"new"
+        if write == "complete":
+            # A retry gets the same reply, though the key is no longer what
+            # the conditions held for.
+            assert do()["ETag"] == first["ETag"]
 
 
 def test_conditional_delete(s3):

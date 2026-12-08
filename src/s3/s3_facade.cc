@@ -1571,8 +1571,6 @@ private:
         co_return empty_reply(std::move(rep), status::ok);
     }
 
-    // The version of a copy's source to copy, which the
-    // x-amz-copy-source-if-* conditions hold for.
     future<std::optional<object_info>> head_if_exists(const sstring& bucket, const sstring& key) {
         auto f = co_await coroutine::as_future(_storage.head_object(bucket, key));
         if (f.failed()) {
@@ -1632,6 +1630,8 @@ private:
         co_return precondition{.generation_match = info->generation};
     }
 
+    // The version of a copy's source to copy, which the
+    // x-amz-copy-source-if-* conditions hold for.
     future<object_info> copy_source_info(const request& req, const sstring& bucket, const sstring& key) {
         auto info = co_await _storage.head_object(bucket, key);
         // Unlike a read's, all the conditions fail the copy alike.
@@ -1901,7 +1901,6 @@ private:
     future<std::unique_ptr<reply>> complete_multipart_upload(request& req, std::unique_ptr<reply> rep) {
         auto bucket = bucket_param(req);
         auto key = key_param(req);
-        auto pre = co_await write_precondition(req, bucket, key);
         auto id = req.get_query_param("uploadId");
         auto parts = parse_completed_parts(co_await util::read_entire_stream_contiguous(*req.content_stream));
         std::vector<unsigned> numbers;
@@ -1914,7 +1913,9 @@ private:
         }
 
         // A completed upload is no session any more, and completing it
-        // again gets the same reply from the storage.
+        // again gets the same reply from the storage, whatever the object
+        // it made says to the conditions.
+        precondition pre;
         auto f = co_await coroutine::as_future(_storage.describe_session(bucket, key, id));
         if (f.failed()) {
             auto ex = f.get_exception();
@@ -1927,6 +1928,7 @@ private:
             }
         } else {
             check_completed_parts(req, f.get(), parts);
+            pre = co_await write_precondition(req, bucket, key);
         }
 
         auto info = co_await _storage.commit_session(bucket, key, id, std::move(numbers), pre, upload_kind::multipart);
