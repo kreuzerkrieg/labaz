@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <charconv>
 #include <map>
+#include <memory>
 #include <random>
 #include <ranges>
 
@@ -18,6 +19,8 @@
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+
+#include <re2/re2.h>
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/as_future.hh>
@@ -293,142 +296,88 @@ static void reject_query_params(const request& req, std::initializer_list<std::s
     }
 }
 
-// A matchGlob, compiled once for all the names a listing tests.
-struct glob_node;
-using glob = std::vector<glob_node>;
-
-struct glob_node {
-    enum class kind { literal, any, star, globstar, set, alternatives };
-    kind k;
-    char c = 0;
-    bool negated = false;
-    std::vector<std::pair<char, char>> ranges;
-    std::vector<glob> alternatives;
-};
-
-// Compiles `p` from `i` up to its end, or, inside braces, up to the `,` or
-// `}` that ends the alternative.
-static glob compile_glob(std::string_view p, size_t& i, bool nested) {
-    glob g;
+// Translates `p` from `i` into an RE2 pattern, up to its end or, inside
+// braces, up to the `,` or `}` that ends the alternative.
+static std::string glob_regex(std::string_view p, size_t& i, bool nested) {
+    std::string re;
+    auto bad = [p] { return invalid(fmt::format("Invalid matchGlob: {}", p)); };
+    // Escapes the ASCII punctuation; other bytes, those of UTF-8 sequences
+    // too, stand for themselves.
+    auto literal = [] (std::string& re, char c) {
+        if (static_cast<unsigned char>(c) < 0x80 && !std::isalnum(static_cast<unsigned char>(c))) {
+            re += '\\';
+        }
+        re += c;
+    };
     while (i < p.size() && !(nested && (p[i] == ',' || p[i] == '}'))) {
         auto rest = p.substr(i);
-        if (rest.starts_with("**")) {
-            g.push_back({glob_node::kind::globstar});
+        if (rest.starts_with("**/")) {
+            re += "(?:.*/)?";
+            i += 3;
+        } else if (rest.starts_with("**")) {
+            re += ".*";
             i += 2;
         } else if (rest[0] == '*') {
-            g.push_back({glob_node::kind::star});
+            re += "[^/]*";
             i++;
         } else if (rest[0] == '?') {
-            g.push_back({glob_node::kind::any});
+            re += "[^/]";
             i++;
         } else if (rest[0] == '[') {
             // A ] right after the [ or [! is a member.
-            bool negated = rest.starts_with("[!");
-            auto close = rest.find(']', negated ? 3 : 2);
+            size_t open = rest.starts_with("[!") ? 2 : 1;
+            auto close = rest.find(']', open + 1);
             if (close == std::string_view::npos) {
-                throw invalid(fmt::format("Invalid matchGlob: {}", p));
+                throw bad();
             }
-            glob_node n{glob_node::kind::set};
-            n.negated = negated;
-            auto set = rest.substr(negated ? 2 : 1, close - (negated ? 2 : 1));
+            auto set = rest.substr(open, close - open);
+            re += open == 2 ? "[^" : "[";
             for (size_t j = 0; j < set.size(); j++) {
+                literal(re, set[j]);
                 if (j + 2 < set.size() && set[j + 1] == '-') {
-                    n.ranges.emplace_back(set[j], set[j + 2]);
+                    re += '-';
+                    literal(re, set[j + 2]);
                     j += 2;
-                } else {
-                    n.ranges.emplace_back(set[j], set[j]);
                 }
             }
-            g.push_back(std::move(n));
+            re += ']';
             i += close + 1;
         } else if (rest[0] == '{') {
-            glob_node n{glob_node::kind::alternatives};
+            re += "(?:";
             i++;
             do {
-                n.alternatives.push_back(compile_glob(p, i, true));
+                re += glob_regex(p, i, true);
                 if (i == p.size()) {
-                    throw invalid(fmt::format("Invalid matchGlob: {}", p));
+                    throw bad();
+                }
+                if (p[i] == ',') {
+                    re += '|';
                 }
             } while (p[i++] == ',');
-            g.push_back(std::move(n));
+            re += ')';
         } else {
-            g.push_back({glob_node::kind::literal, rest[0]});
+            literal(re, rest[0]);
             i++;
         }
     }
-    return g;
+    return re;
 }
 
-static glob compile_glob(std::string_view p) {
+// A matchGlob, compiled once for all the names a listing tests: `*` is any
+// characters but `/`, `**` any characters (and `**/` also no directory), `?`
+// a character but `/`, `[...]` and `[!...]` a character of a set, and
+// `{a,b}` either of the patterns.
+static std::shared_ptr<const re2::RE2> compile_glob(std::string_view p) {
     size_t i = 0;
-    return compile_glob(p, i, false);
-}
-
-// What follows an alternative: the rest of each enclosing pattern.
-struct glob_rest {
-    const glob& g;
-    size_t i;
-    const glob_rest* next;
-};
-
-// Whether the name matches the glob from node `i` on, followed by `next`:
-// `*` is any characters but `/`, `**` any characters (and `**/` also no
-// directory), `?` a character but `/`, `[...]` and `[!...]` a character of
-// a set, and `{a,b}` either of the patterns.
-static bool glob_match(const glob& g, size_t i, std::string_view s, const glob_rest* next = nullptr) {
-    for (; i < g.size(); i++) {
-        const auto& n = g[i];
-        switch (n.k) {
-        case glob_node::kind::literal:
-            if (s.empty() || s[0] != n.c) {
-                return false;
-            }
-            s.remove_prefix(1);
-            break;
-        case glob_node::kind::any:
-            if (s.empty() || s[0] == '/') {
-                return false;
-            }
-            s.remove_prefix(1);
-            break;
-        case glob_node::kind::set: {
-            if (s.empty()) {
-                return false;
-            }
-            bool in = std::ranges::any_of(n.ranges, [c = s[0]] (auto r) { return r.first <= c && c <= r.second; });
-            if (in == n.negated) {
-                return false;
-            }
-            s.remove_prefix(1);
-            break;
-        }
-        case glob_node::kind::star:
-            for (size_t j = 0; ; j++) {
-                if (glob_match(g, i + 1, s.substr(j), next)) {
-                    return true;
-                }
-                if (j == s.size() || s[j] == '/') {
-                    return false;
-                }
-            }
-        case glob_node::kind::globstar:
-            if (i + 1 < g.size() && g[i + 1].k == glob_node::kind::literal && g[i + 1].c == '/'
-                    && glob_match(g, i + 2, s, next)) {
-                return true;
-            }
-            for (size_t j = 0; j <= s.size(); j++) {
-                if (glob_match(g, i + 1, s.substr(j), next)) {
-                    return true;
-                }
-            }
-            return false;
-        case glob_node::kind::alternatives: {
-            glob_rest rest{g, i + 1, next};
-            return std::ranges::any_of(n.alternatives, [&] (const glob& a) { return glob_match(a, 0, s, &rest); });
-        }
-        }
+    auto pattern = glob_regex(p, i, false);
+    re2::RE2::Options options;
+    options.set_dot_nl(true);
+    options.set_log_errors(false);
+    auto re = std::make_shared<const re2::RE2>(pattern, options);
+    if (!re->ok()) {
+        throw invalid(fmt::format("Invalid matchGlob: {}", p));
     }
-    return next ? glob_match(next->g, next->i, s, next->next) : s.empty();
+    return re;
 }
 
 // The scheme and host the client reached the server at, for links back.
@@ -1123,8 +1072,8 @@ private:
         }
         lr.before = req.get_query_param("endOffset");
         if (req.has_query_param("matchGlob")) {
-            lr.filter = [g = compile_glob(req.get_query_param("matchGlob"))] (std::string_view name) {
-                return glob_match(g, 0, name);
+            lr.filter = [re = compile_glob(req.get_query_param("matchGlob"))] (std::string_view name) {
+                return re2::RE2::FullMatch(name, *re);
             };
         }
 

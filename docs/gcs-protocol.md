@@ -97,8 +97,8 @@ does.
   into `prefixes`: `*` is any characters but `/`, `**` any characters,
   `**/` also no directory, `?` one character but `/`, `[abc]`, `[a-c]` and
   `[!abc]` one character of a set or not, and `{a,b}` either pattern. An
-  unclosed `[` or `{` is `invalid`. A page may have fewer than
-  `maxResults` names and still a `nextPageToken`.
+  unclosed `[` or `{`, or a range that ends before it starts, is
+  `invalid`.
 
 ## Uploads
 

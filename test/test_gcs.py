@@ -507,7 +507,7 @@ def test_list_match_glob(gcs, glob, names):
     assert [b.name for b in gcs.list_blobs("bkt", match_glob=glob)] == names
 
 
-@pytest.mark.parametrize("glob", ["[ab", "{a,b", "{[a,b}"])
+@pytest.mark.parametrize("glob", ["[ab", "{a,b", "{[a,b}", "[z-a]"])
 def test_list_bad_match_glob(gcs_url, gcs, glob):
     assert error_of(requests.get(f"{gcs_url}/storage/v1/b/bkt/o", params={"matchGlob": glob})) == (400, "invalid")
 
