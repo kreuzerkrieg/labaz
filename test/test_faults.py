@@ -151,6 +151,16 @@ def test_rules_match_query_parameters(server):
     assert requests.put(f"{url}/bkt/k?attrs", json={"metadata": {"a": "bkt"}}).status_code == 503
 
 
+def test_rules_match_query_parameter_values(server):
+    url = server.url()
+    requests.put(f"{url}/bkt").raise_for_status()
+    put(url, "bkt", "k").raise_for_status()
+    server.arm({"key": "k", "query": "v=2"})
+    assert requests.get(f"{url}/bkt/k").status_code == 200
+    assert requests.get(f"{url}/bkt/k?v=1").status_code == 200
+    assert requests.get(f"{url}/bkt/k?v=2").status_code == 503
+
+
 def test_error_after_applies_the_request(server):
     url = server.url()
     requests.put(f"{url}/bkt").raise_for_status()
