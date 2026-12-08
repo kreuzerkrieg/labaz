@@ -314,14 +314,19 @@ public:
 
 private:
     func_type _func;
+    fault_injector& _faults;
 
 public:
-    explicit plywood_handler(func_type func) : _func(std::move(func)) {}
+    plywood_handler(func_type func, fault_injector& faults) : _func(std::move(func)), _faults(faults) {}
 
     future<std::unique_ptr<reply>> handle(const sstring&, std::unique_ptr<request> req, std::unique_ptr<reply> rep) override {
         std::unique_ptr<reply> err;
         try {
-            co_return co_await _func(*req, std::move(rep));
+            auto t = _faults.target(*req, "plywood", fault_param(*req, "bucket"), fault_param(*req, "key"));
+            co_return co_await _faults.run(std::move(t), *req, std::move(rep),
+                    [this] (request& req, std::unique_ptr<reply> rep) { return _func(req, std::move(rep)); });
+        } catch (const injected_error& e) {
+            err = error_reply(status(e.status()), e.code().empty() ? "injected" : e.code(), e.what());
         } catch (const storage_error& e) {
             err = error_reply(error_status(e.code()), to_string(e.code()), e.what());
         } catch (const bad_request& e) {
@@ -339,9 +344,10 @@ public:
 
 class plywood_facade final : public facade {
     storage_service& _storage;
+    fault_injector& _faults;
 
 public:
-    explicit plywood_facade(storage_service& s) : _storage(s) {}
+    plywood_facade(storage_service& s, fault_injector& faults) : _storage(s), _faults(faults) {}
 
     void set_routes(httpd::routes& r) override {
         using enum httpd::operation_type;
@@ -368,7 +374,7 @@ private:
     plywood_handler* handler(method m) {
         return new plywood_handler([this, m] (request& req, std::unique_ptr<reply> rep) {
             return (this->*m)(req, std::move(rep));
-        });
+        }, _faults);
     }
 
     httpd::match_rule* bucket_rule(method m) {
@@ -477,8 +483,8 @@ private:
         } else {
             rep->set_status(status::ok);
         }
-        rep->write_body("bin", [data = std::move(r.data), bucket = std::move(bucket), key = std::move(key)] (output_stream<char>& out) mutable {
-            return send_data(plylog, std::move(data), out, std::move(bucket), std::move(key));
+        rep->write_body("bin", [this, data = std::move(r.data), bucket = std::move(bucket), key = std::move(key)] (output_stream<char>& out) mutable {
+            return send_data(plylog, _faults, std::move(data), out, std::move(bucket), std::move(key));
         });
         co_return std::move(rep);
     }
@@ -667,8 +673,8 @@ facade_type make_facade_type() {
         .name = "plywood",
         .description = "Testing-only HTTP/JSON protocol mapping 1:1 to the storage API",
         .add_options = [] (bpo::options_description&) {},
-        .make = [] (const bpo::variables_map&, storage_service& s) -> std::unique_ptr<facade> {
-            return std::make_unique<plywood_facade>(s);
+        .make = [] (const bpo::variables_map&, storage_service& s, fault_injector& f) -> std::unique_ptr<facade> {
+            return std::make_unique<plywood_facade>(s, f);
         },
     };
 }

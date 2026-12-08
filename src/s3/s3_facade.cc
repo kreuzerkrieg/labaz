@@ -7,6 +7,7 @@
 
 #include "s3/s3_facade.hh"
 
+#include <array>
 #include <charconv>
 #include <ctime>
 #include <ranges>
@@ -79,6 +80,51 @@ public:
     status get_status() const noexcept { return _status; }
     const sstring& code() const noexcept { return _code; }
 };
+
+// Error codes that S3 clients retry without acting on them first, by the
+// status they come with; an injected error with a variant picks one of its
+// status's. ExpiredToken, RequestExpired and RequestTimeTooSkewed are not
+// among them: a client retries those only after it has new credentials or
+// signs again.
+static constexpr std::array internal_codes = {
+    "InternalError", "InternalFailure", "InternalFailureException", "InternalServerError",
+};
+static constexpr std::array unavailable_codes = {
+    "SlowDown", "SlowDownException", "ServiceUnavailable", "ServiceUnavailableException",
+    "Throttling", "ThrottlingException", "ThrottledException", "RequestThrottled", "RequestThrottledException",
+};
+
+static s3_error to_s3_error(const injected_error& e) {
+    if (!e.code().empty()) {
+        return s3_error(e.status(), e.code(), e.what());
+    }
+    if (e.variant()) {
+        if (e.status() == 503) {
+            return s3_error(e.status(), unavailable_codes[e.variant() % unavailable_codes.size()], e.what());
+        }
+        return s3_error(e.status(), internal_codes[e.variant() % internal_codes.size()], e.what());
+    }
+    switch (e.status()) {
+    case 400: return s3_error(e.status(), "InvalidRequest", e.what());
+    case 403: return s3_error(e.status(), "AccessDenied", e.what());
+    case 404: return s3_error(e.status(), "NoSuchKey", e.what());
+    case 408: return s3_error(e.status(), "RequestTimeout", e.what());
+    case 429:
+    case 503: return s3_error(e.status(), "SlowDown", e.what());
+    case 501: return s3_error(e.status(), "NotImplemented", e.what());
+    default: return s3_error(e.status(), "InternalError", e.what());
+    }
+}
+
+// Whether S3 may report the request's failure in a 200 reply: it may for
+// CopyObject, UploadPart(Copy) and CompleteMultipartUpload, as it sends the
+// status before it knows how they end.
+static bool may_fail_in_200(const request& req) {
+    if (req._method == "PUT") {
+        return req._headers.contains("x-amz-copy-source") || req.has_query_param("uploadId");
+    }
+    return req._method == "POST" && req.has_query_param("uploadId");
+}
 
 static s3_error not_implemented(std::string_view what) {
     return s3_error(status::not_implemented, "NotImplemented",
@@ -1117,8 +1163,10 @@ public:
 private:
     func_type _func;
     const auth_config& _auth;
+    fault_injector& _faults;
 
-    static std::unique_ptr<reply> error_reply(const request& req, const s3_error& e, const sstring& id) {
+    static std::unique_ptr<reply> error_reply(const request& req, const s3_error& e, const sstring& id,
+                                              bool in_200 = false) {
         xml_writer w;
         w.open("Error")
             .element("Code", e.code())
@@ -1126,7 +1174,7 @@ private:
             .element("Resource", url_path(req))
             .element("RequestId", id)
             .close("Error");
-        auto rep = xml_reply(std::make_unique<reply>(), w, e.get_status());
+        auto rep = xml_reply(std::make_unique<reply>(), w, in_200 ? status::ok : e.get_status());
         rep->add_header("x-amz-request-id", id);
         // This reply replaces the one the server set up for the request.
         if (req._method == "HEAD") {
@@ -1152,7 +1200,9 @@ private:
                     req->content_stream = &*signed_body;
                 }
             }
-            auto ret = co_await _func(*req, std::move(rep));
+            auto t = _faults.target(*req, "s3", fault_param(*req, "bucket"), fault_param(*req, "key"));
+            auto ret = co_await _faults.run(std::move(t), *req, std::move(rep),
+                    [this] (request& req, std::unique_ptr<reply> rep) { return _func(req, std::move(rep)); });
             ret->add_header("x-amz-request-id", id);
             co_return ret;
         } catch (...) {
@@ -1162,6 +1212,8 @@ private:
             std::rethrow_exception(ex);
         } catch (const s3_error& e) {
             co_return error_reply(*req, e, id);
+        } catch (const injected_error& e) {
+            co_return error_reply(*req, to_s3_error(e), id, e.in_200() && may_fail_in_200(*req));
         } catch (const storage_error& e) {
             co_return error_reply(*req, to_s3_error(e), id);
         } catch (const checksum_mismatch& e) {
@@ -1175,7 +1227,8 @@ private:
     }
 
 public:
-    s3_handler(func_type func, const auth_config& auth) : _func(std::move(func)), _auth(auth) {}
+    s3_handler(func_type func, const auth_config& auth, fault_injector& faults)
+        : _func(std::move(func)), _auth(auth), _faults(faults) {}
 
     future<std::unique_ptr<reply>> handle(const sstring&, std::unique_ptr<request> req, std::unique_ptr<reply> rep) override {
         auto id = next_request_id();
@@ -1189,9 +1242,11 @@ public:
 class s3_facade final : public facade {
     storage_service& _storage;
     auth_config _auth;
+    fault_injector& _faults;
 
 public:
-    s3_facade(storage_service& s, auth_config auth) : _storage(s), _auth(std::move(auth)) {}
+    s3_facade(storage_service& s, auth_config auth, fault_injector& faults)
+        : _storage(s), _auth(std::move(auth)), _faults(faults) {}
 
     void set_routes(httpd::routes& r) override {
         using enum httpd::operation_type;
@@ -1219,7 +1274,7 @@ private:
     s3_handler* handler(method m) {
         return new s3_handler([this, m] (request& req, std::unique_ptr<reply> rep) {
             return (this->*m)(req, std::move(rep));
-        }, _auth);
+        }, _auth, _faults);
     }
 
     httpd::match_rule* bucket_rule(method m) {
@@ -1330,6 +1385,10 @@ private:
     future<std::optional<s3_error>> delete_key(const sstring& bucket, const sstring& key) {
         try {
             check_key(key);
+            if (auto f = co_await _faults.take(fault_point::s3_delete_key,
+                                               fault_target{.facade = "s3", .method = "DELETE", .bucket = bucket, .key = key})) {
+                co_return to_s3_error(f->error());
+            }
             co_await _storage.delete_object(bucket, key);
         } catch (const s3_error& e) {
             co_return e;
@@ -1522,8 +1581,8 @@ private:
         add_object_headers(*rep, req, r.info, !range);
         // The storage resolved the range already, so this does not throw.
         auto length = set_range(*rep, range, r.info.size);
-        rep->write_body(default_object_type, length, [data = std::move(r.data), bucket = std::move(bucket), key = std::move(key)] (output_stream<char>& out) mutable {
-            return send_data(s3log, std::move(data), out, std::move(bucket), std::move(key));
+        rep->write_body(default_object_type, length, [this, data = std::move(r.data), bucket = std::move(bucket), key = std::move(key)] (output_stream<char>& out) mutable {
+            return send_data(s3log, _faults, std::move(data), out, std::move(bucket), std::move(key));
         });
         co_return std::move(rep);
     }
@@ -2023,7 +2082,7 @@ facade_type make_facade_type() {
                 ("s3-region", bpo::value<std::string>(),
                     "The region that requests must be signed for; any if not given");
         },
-        .make = [] (const bpo::variables_map& opts, storage_service& s) -> std::unique_ptr<facade> {
+        .make = [] (const bpo::variables_map& opts, storage_service& s, fault_injector& f) -> std::unique_ptr<facade> {
             auth_config auth;
             if (opts.contains("s3-key")) {
                 for (auto& k : opts["s3-key"].as<std::vector<std::string>>()) {
@@ -2037,7 +2096,7 @@ facade_type make_facade_type() {
             if (opts.contains("s3-region")) {
                 auth.region = opts["s3-region"].as<std::string>();
             }
-            return std::make_unique<s3_facade>(s, std::move(auth));
+            return std::make_unique<s3_facade>(s, std::move(auth), f);
         },
     };
 }
