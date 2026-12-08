@@ -62,6 +62,7 @@ constexpr std::array actions = {
     named<fault_action>{fault_action::truncate, "truncate"},
     named<fault_action>{fault_action::unacknowledged, "unacknowledged"},
     named<fault_action>{fault_action::answer, "answer"},
+    named<fault_action>{fault_action::ignore_range, "ignore-range"},
 };
 
 template <typename E, size_t N>
@@ -84,7 +85,7 @@ bool allowed(fault_point p, fault_action a) {
     switch (p) {
     case fault_point::request:
         return a == fault_action::error || a == fault_action::error_after
-            || a == fault_action::delay || a == fault_action::truncate;
+            || a == fault_action::delay || a == fault_action::truncate || a == fault_action::ignore_range;
     case fault_point::s3_delete_key:
         return a == fault_action::error;
     case fault_point::gcs_chunk:
@@ -122,7 +123,8 @@ std::vector<fault_action> parse_actions(std::string_view list) {
     for (auto part : std::views::split(list, ',')) {
         std::string_view s(part.begin(), part.end());
         auto a = parse_name(actions, "fuzz action", s);
-        if (!allowed(fault_point::request, a)) {
+        // A whole object instead of a range is not an error a client retries.
+        if (!allowed(fault_point::request, a) || a == fault_action::ignore_range) {
             throw bad_control(fmt::format("the fuzzer cannot take action '{}'", s));
         }
         ret.push_back(a);
@@ -553,6 +555,9 @@ future<std::unique_ptr<reply>> fault_injector::run(fault_target t, request& req,
         // The reply is dropped, so the client is not told that it succeeded.
         co_await func(req, std::move(rep));
         throw f->error();
+    case fault_action::ignore_range:
+        req._headers.erase("Range");
+        co_return co_await func(req, std::move(rep));
     case fault_action::truncate: {
         _truncations[&req] = f->truncate_at;
         std::exception_ptr ex;
