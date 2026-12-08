@@ -399,8 +399,12 @@ future<> fault_injector::publish() {
     bool active = !_rules.empty() || _fuzz.probability > 0;
     std::vector<sstring> query_names;
     for (auto& r : _rules) {
-        if (r.query && std::ranges::find(query_names, *r.query) == query_names.end()) {
-            query_names.push_back(*r.query);
+        if (!r.query) {
+            continue;
+        }
+        auto name = sstring(std::string_view(*r.query).substr(0, r.query->find('=')));
+        if (std::ranges::find(query_names, name) == query_names.end()) {
+            query_names.push_back(std::move(name));
         }
     }
     return container().invoke_on_all([active, query_names = std::move(query_names)] (fault_injector& f) {
@@ -758,6 +762,7 @@ fault_target fault_injector::target(const request& req, sstring facade, sstring 
     for (auto& name : _query_names) {
         if (req.has_query_param(name)) {
             t.query.push_back(name);
+            t.query.push_back(sstring(fmt::format("{}={}", name, req.get_query_param(name))));
         }
     }
     t.url = req._url;

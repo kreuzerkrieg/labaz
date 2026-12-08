@@ -41,7 +41,7 @@ it has been taken `count` times.
 | `facade` | any | `plywood`, `s3` or `gcs` |
 | `method` | any | `GET`, `PUT`, ... |
 | `bucket`, `key` | any | The object (for GCS: the object's name in the path, or the `name` parameter of an upload) |
-| `query` | any | A query parameter the request must have, such as `uploadId` |
+| `query` | any | A query parameter the request must have, such as `uploadId`, or `name=value` for one it must have with that value, such as `partNumber=2` |
 | `offset` | any | `gcs-chunk`: the first byte of the chunk |
 | `action` | `error` (`answer` at `gcs-status`) | What to do; see below |
 | `status` | 503 (400 at `gcs-chunk`) | The error's HTTP status |

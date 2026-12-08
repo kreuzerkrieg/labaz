@@ -79,7 +79,8 @@ struct fault_target {
     sstring method;
     sstring bucket;
     sstring key;
-    // Which of the query parameters the rules ask about the request has.
+    // Which of the query parameters the rules ask about the request has,
+    // each both as "name" and as "name=value".
     std::vector<sstring> query;
     // gcs_chunk: the chunk's first byte.
     std::optional<uint64_t> offset;
