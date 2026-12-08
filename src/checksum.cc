@@ -151,6 +151,7 @@ struct checksummer::state {
     virtual ~state() = default;
     virtual void update(std::string_view data) = 0;
     virtual sstring finish() = 0;
+    virtual std::unique_ptr<state> clone() const = 0;
 };
 
 namespace {
@@ -165,6 +166,9 @@ public:
     sstring finish() override {
         return to_big_endian(static_cast<uint32_t>(_crc));
     }
+    std::unique_ptr<state> clone() const override {
+        return std::make_unique<zlib_crc32_state>(*this);
+    }
 };
 
 template <typename Crc, typename T>
@@ -178,6 +182,9 @@ public:
     sstring finish() override {
         return to_big_endian(_crc);
     }
+    std::unique_ptr<state> clone() const override {
+        return std::make_unique<crc_state>(*this);
+    }
 };
 
 class gnutls_state final : public checksummer::state {
@@ -189,6 +196,7 @@ public:
             throw std::runtime_error(fmt::format("cannot compute {}", to_string(a)));
         }
     }
+    gnutls_state(checksum_algorithm a, gnutls_digest_algorithm_t alg, gnutls_hash_hd_t hd) : state(a), _alg(alg), _hd(hd) {}
     ~gnutls_state() {
         if (_hd) {
             gnutls_hash_deinit(_hd, nullptr);
@@ -201,6 +209,13 @@ public:
         sstring ret(sstring::initialized_later(), gnutls_hash_get_len(_alg));
         gnutls_hash_deinit(std::exchange(_hd, nullptr), ret.data());
         return ret;
+    }
+    std::unique_ptr<state> clone() const override {
+        auto hd = gnutls_hash_copy(_hd);
+        if (!hd) {
+            throw std::runtime_error(fmt::format("cannot copy the state of {}", to_string(algorithm)));
+        }
+        return std::make_unique<gnutls_state>(algorithm, _alg, hd);
     }
 };
 
@@ -232,7 +247,16 @@ checksummer::checksummer(const std::set<checksum_algorithm>& algorithms) {
 }
 
 checksummer::checksummer(checksummer&&) noexcept = default;
+checksummer& checksummer::operator=(checksummer&&) noexcept = default;
 checksummer::~checksummer() = default;
+
+checksummer checksummer::clone() const {
+    checksummer ret;
+    for (auto& s : _states) {
+        ret._states.push_back(s->clone());
+    }
+    return ret;
+}
 
 void checksummer::update(std::string_view data) {
     for (auto& s : _states) {
@@ -332,11 +356,33 @@ public:
     }
 };
 
+class summing_source final : public data_source_impl {
+    input_stream<char>& _in;
+    checksummer& _sum;
+
+public:
+    summing_source(input_stream<char>& in, checksummer& sum) : _in(in), _sum(sum) {}
+
+    future<temporary_buffer<char>> get() override {
+        auto buf = co_await _in.read();
+        _sum.update(std::string_view(buf.get(), buf.size()));
+        co_return buf;
+    }
+
+    future<> close() override {
+        return make_ready_future();
+    }
+};
+
 }
 
 input_stream<char> make_checksumming_stream(input_stream<char>& in, std::set<checksum_algorithm> algorithms,
                                             noncopyable_function<void(checksums)> at_end) {
     return input_stream<char>(data_source(std::make_unique<checksumming_source>(in, algorithms, std::move(at_end))));
+}
+
+input_stream<char> make_summing_stream(input_stream<char>& in, checksummer& sum) {
+    return input_stream<char>(data_source(std::make_unique<summing_source>(in, sum)));
 }
 
 input_stream<char> make_verifying_stream(input_stream<char>& in, checksums expected) {

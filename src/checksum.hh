@@ -43,10 +43,14 @@ public:
     struct state;
 private:
     std::vector<std::unique_ptr<state>> _states;
+    checksummer() = default;
 public:
     explicit checksummer(const std::set<checksum_algorithm>& algorithms);
     checksummer(checksummer&&) noexcept;
+    checksummer& operator=(checksummer&&) noexcept;
     ~checksummer();
+    /// Another checksummer, of the same data so far.
+    checksummer clone() const;
     void update(std::string_view data);
     /// The checksums of all the data given. Call once.
     checksums finish();
@@ -77,6 +81,10 @@ public:
 seastar::input_stream<char> make_checksumming_stream(seastar::input_stream<char>& in,
                                                      std::set<checksum_algorithm> algorithms,
                                                      seastar::noncopyable_function<void(checksums)> at_end);
+
+/// Passes `in` through, giving its data to `sum` as well. `in` and `sum`
+/// must outlive the returned stream, which does not close `in`.
+seastar::input_stream<char> make_summing_stream(seastar::input_stream<char>& in, checksummer& sum);
 
 /// Passes `in` through, failing its final read with checksum_mismatch if
 /// the data does not have the `expected` checksums. As for

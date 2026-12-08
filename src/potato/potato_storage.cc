@@ -429,6 +429,12 @@ struct session_state {
     bool committing = false;
     // Kept after the commit, so that a retried commit gets the same reply.
     std::optional<object_info> committed;
+    // The MD5 of parts 1 to md5_parts, while they came in that order, each
+    // written after the one before; gone once a part comes otherwise.
+    std::optional<checksummer> md5;
+    unsigned md5_parts = 0;
+    // To tell whether a part came in while another was being written.
+    unsigned parts_added = 0;
 };
 
 class potato_storage final : public storage {
@@ -545,12 +551,26 @@ public:
         auto lock = co_await read_lock("open session", bucket, key);
         co_await touch_directory(dir.native());
         co_await make_directory(session_dir(bucket, key, id).native());
-        _sessions.emplace(id, session_state{std::move(bucket), std::move(key), std::move(attrs), {}, false, std::nullopt});
+        auto& st = _sessions.emplace(id, session_state{std::move(bucket), std::move(key), std::move(attrs)}).first->second;
+        if (st.attrs.checksums.contains(checksum_algorithm::md5)) {
+            st.md5.emplace(std::set{checksum_algorithm::md5});
+        }
         co_return id;
     }
 
     future<part_info> write_part(sstring bucket, sstring key, session_id id, unsigned number, input_stream<char>& in) override {
-        auto algorithms = active_session(bucket, key, id).attrs.checksums;
+        auto& st = active_session(bucket, key, id);
+        auto algorithms = st.attrs.checksums;
+        std::optional<checksummer> md5;
+        unsigned added = st.parts_added;
+        if (st.md5 && number == st.md5_parts + 1) {
+            md5 = st.md5->clone();
+        }
+        std::optional<input_stream<char>> summed_md5;
+        if (md5) {
+            summed_md5 = make_summing_stream(in, *md5);
+        }
+        auto& src = summed_md5 ? *summed_md5 : in;
         auto final = session_dir(bucket, key, id) / fmt::format("{}{}.{:x}", part_prefix, number, next_unique());
         auto tmp = fs::path(final.native() + ".tmp");
         auto f = co_await open_file_dma(tmp.native(), open_flags::wo | open_flags::create | open_flags::exclusive);
@@ -559,9 +579,9 @@ public:
         std::exception_ptr ex;
         try {
             if (algorithms.empty()) {
-                co_await copy(in, out);
+                co_await copy(src, out);
             } else {
-                auto summed = make_checksumming_stream(in, std::move(algorithms), [&sums] (checksums c) { sums = std::move(c); });
+                auto summed = make_checksumming_stream(src, std::move(algorithms), [&sums] (checksums c) { sums = std::move(c); });
                 co_await copy(summed, out);
             }
         } catch (...) {
@@ -583,7 +603,8 @@ public:
         co_await rename_file(tmp.native(), final.native());
         auto size = co_await file_size(final.native());
         co_return co_await add_part(bucket, key, id, number,
-                                    sealed_part{{slice{final.filename().native(), 0, size}}, size, std::move(sums)});
+                                    sealed_part{{slice{final.filename().native(), 0, size}}, size, std::move(sums)},
+                                    std::move(md5), added);
     }
 
     future<part_info> copy_part(sstring bucket, sstring key, session_id id, unsigned number,
@@ -622,6 +643,9 @@ public:
         session_info ret{id, st.bucket, st.key, st.attrs, {}};
         for (auto& [n, p] : st.parts) {
             ret.parts.push_back(part_info{n, p.size, p.sums});
+        }
+        if (st.md5) {
+            ret.md5 = st.md5->clone().finish()[checksum_algorithm::md5];
         }
         co_return ret;
     }
@@ -1083,8 +1107,10 @@ private:
     }
 
     // Makes a written part a member of its session, unless the session went
-    // away while the part was being written.
-    future<part_info> add_part(const sstring& bucket, const sstring& key, const session_id& id, unsigned number, sealed_part part) {
+    // away while the part was being written. `md5` is the session's MD5
+    // continued with the part, if it was, from when `added` parts had come.
+    future<part_info> add_part(const sstring& bucket, const sstring& key, const session_id& id, unsigned number, sealed_part part,
+                               std::optional<checksummer> md5 = std::nullopt, unsigned added = 0) {
         auto it = _sessions.find(id);
         if (it == _sessions.end() || it->second.bucket != bucket || it->second.key != key
                 || it->second.committed || it->second.committing) {
@@ -1094,6 +1120,13 @@ private:
             fail(errc::no_such_session, fmt::format("no such session '{}' for {}/{}", id, bucket, key));
         }
         auto& st = it->second;
+        if (md5 && st.md5 && st.parts_added == added && number == st.md5_parts + 1) {
+            st.md5 = std::move(md5);
+            st.md5_parts = number;
+        } else {
+            st.md5.reset();
+        }
+        st.parts_added++;
         part_info ret{number, part.size, part.sums};
         std::vector<slice> replaced;
         if (auto old = st.parts.find(number); old != st.parts.end()) {
