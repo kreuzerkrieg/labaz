@@ -545,12 +545,14 @@ def batch_body(boundary: str, calls: list[str]) -> str:
 
 def test_batch_wire(gcs_url, gcs):
     """The calls of a batch are answered in order, each with the Content-ID
-    of its call; a call of media is refused alone."""
+    of its call; a call of media, or of an unknown method, is refused
+    alone."""
     gcs.bucket("bkt").blob("k").upload_from_string(b"x")
     calls = [
         "GET /storage/v1/b/bkt/o/k HTTP/1.1\r\n\r\n",
         f"GET {gcs_url}/storage/v1/b/bkt/o/k?alt=media HTTP/1.1\r\n\r\n",
         "DELETE /storage/v1/b/bkt/o/k HTTP/1.1\r\n\r\n",
+        "FOO /storage/v1/b/bkt HTTP/1.1\r\n\r\n",
     ]
     r = requests.post(f"{gcs_url}/batch/storage/v1", data=batch_body("xyz", calls),
                       headers={"Content-Type": 'multipart/mixed; boundary="xyz"'})
@@ -566,7 +568,7 @@ def test_batch_wire(gcs_url, gcs):
         replies.append((head.split("Content-ID: ")[1], status_line, call_head.split("\r\n\r\n", 1)[1]))
     assert [(cid, status) for cid, status, _ in replies] == [
         ("<response-0>", "HTTP/1.1 200 OK"), ("<response-1>", "HTTP/1.1 400 Bad Request"),
-        ("<response-2>", "HTTP/1.1 204 No Content")]
+        ("<response-2>", "HTTP/1.1 204 No Content"), ("<response-3>", "HTTP/1.1 400 Bad Request")]
     assert '"name":"k"' in replies[0][2]
     assert not gcs.bucket("bkt").blob("k").exists()
 

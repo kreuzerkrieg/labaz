@@ -8,6 +8,7 @@
 #include "gcs/gcs_facade.hh"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <map>
 #include <memory>
@@ -744,7 +745,7 @@ static void write_bucket(json_writer& w, const request& req, std::string_view bu
 static constexpr size_t max_batch_calls = 100;
 
 static bool iequals(std::string_view a, std::string_view b) {
-    return std::ranges::equal(a, b, [] (char x, char y) { return std::tolower(x) == std::tolower(y); });
+    return std::ranges::equal(a, b, [] (unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
 }
 
 // Takes the next line off `s`, which may end with CRLF or LF alone.
@@ -1631,6 +1632,10 @@ private:
         }
         auto inner = std::make_unique<request>();
         inner->_method = sstring(request_line.substr(0, sp1));
+        // The routes take a method they do not know for GET.
+        if (httpd::type2str(httpd::str2type(inner->_method)) != inner->_method) {
+            co_return error_reply(invalid(fmt::format("Invalid method in a batch request: {}", inner->_method)));
+        }
         inner->_version = "1.1";
         inner->protocol_name = batch.protocol_name;
         for (auto& [name, value] : next_headers(call)) {
