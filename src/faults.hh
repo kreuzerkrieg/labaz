@@ -46,6 +46,7 @@ enum class fault_action {
     truncate,           // handle the request, and cut the object data it sends short
     unacknowledged,     // gcs_chunk: drop the chunk and answer that it was not persisted
     answer,             // gcs_status: report `held` bytes, whatever the upload holds
+    ignore_range,       // handle the request as if it had no Range header
 };
 
 /// An error a fault answers with. The facade renders it in its own format.

@@ -57,7 +57,7 @@ Points and their actions:
 
 | Point | Is | Actions |
 |---|---|---|
-| `request` | Every request, once it is authenticated (S3) | `error`: answer with the error instead. `error-after`: carry the request out, then answer with the error, so the client retries what was done. `delay`: wait, then carry it out. `truncate`: carry it out, and cut the object data of the reply short, so that the client gets the headers and part of the data, then the connection closes |
+| `request` | Every request, once it is authenticated (S3) | `error`: answer with the error instead. `error-after`: carry the request out, then answer with the error, so the client retries what was done. `delay`: wait, then carry it out. `truncate`: carry it out, and cut the object data of the reply short, so that the client gets the headers and part of the data, then the connection closes. `ignore-range`: carry it out as if it had no `Range` header, so a read gets the whole object in a 200 |
 | `s3-delete-key` | A key of an S3 DeleteObjects | `error`: the key gets the error in the reply, and is not deleted |
 | `gcs-chunk` | A chunk of a GCS resumable upload that carries data and is valid | `error`. `unacknowledged`: drop the chunk and answer 308 with the `Range` the upload held before it, so the client sends it again |
 | `gcs-status` | A GCS resumable upload status query (`Content-Range: bytes */*`) | `answer`: report `held` bytes, whatever the upload holds |
@@ -79,7 +79,7 @@ the like with 503, `InternalError` and the like with the others), sent in a
 200 reply half of the times S3 may. Codes a client must act on before it
 retries, `ExpiredToken`, `RequestExpired` and `RequestTimeTooSkewed`, are
 left to rules, or to `auth`. Only
-the `request` point's actions can be fuzzed, and of those `error-after` is
+the `request` point's actions other than `ignore-range` can be fuzzed, and of those `error-after` is
 not taken on reads, POSTs or a bucket's PUT or DELETE, and `truncate` only on `GET`. It leaves alone
 the requests that come in on a facade given with `fuzz=off`
 (`--facade s3:http=7070,fuzz=off`), so that one server can serve a fuzzed
