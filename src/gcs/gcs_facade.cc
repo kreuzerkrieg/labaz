@@ -450,7 +450,6 @@ static void check_read_conditions(const request& req, const object_info& info) {
     }
 }
 
-// What an upload request's JSON object resource says, of what is kept.
 // The checksums of the object resource's members, and the X-Goog-Hash
 // names of them.
 static constexpr std::array<std::tuple<const char*, const char*, checksum_algorithm>, 2> resource_checksums = {{
@@ -458,6 +457,7 @@ static constexpr std::array<std::tuple<const char*, const char*, checksum_algori
     {"crc32c", "crc32c", checksum_algorithm::crc32c},
 }};
 
+// What an upload request's JSON object resource says, of what is kept.
 struct object_resource {
     sstring name;
     // Whether the resource has metadata, which a copy takes from its
@@ -1559,7 +1559,9 @@ private:
             co_return empty_reply(std::move(rep), status::permanent_redirect);
         }
         if (auto err = checksum_error(session.parts, expected)) {
-            co_await _storage.abort_session(bucket, name, id);
+            // Report the mismatch, not a failure to clean up after it.
+            auto f = co_await coroutine::as_future(_storage.abort_session(bucket, name, id));
+            f.ignore_ready_future();
             throw *err;
         }
         std::vector<unsigned> numbers;
