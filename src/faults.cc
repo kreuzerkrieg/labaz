@@ -574,6 +574,17 @@ future<std::optional<uint64_t>> fault_injector::take_truncation(const http::requ
     });
 }
 
+future<> fault_injector::set_group(sstring group, std::vector<rule> rules) {
+    return container().invoke_on(0, [group = std::move(group), rules = std::move(rules)] (fault_injector& f) mutable {
+        std::erase_if(f._rules, [&] (const rule& r) { return r.group == group; });
+        for (auto& r : rules) {
+            r.group = group;
+            f._rules.push_back(std::move(r));
+        }
+        return f.publish();
+    });
+}
+
 future<sstring> fault_injector::state_json() {
     return container().invoke_on(0, [] (fault_injector& f) {
         rapidjson::StringBuffer sb;

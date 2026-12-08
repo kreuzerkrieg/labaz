@@ -113,3 +113,21 @@ and an unfuzzed endpoint over the same data.
 | `--fault-fuzz-auth` | `auth` | off | Also fail half the errors as a service does a request signed too long ago or with expired credentials: S3's 403 `RequestTimeTooSkewed`, 400 `RequestExpired`, `ExpiredToken` or `ExpiredTokenException`; GCS's 401 `authError`. A client survives these only if it signs again or gets new credentials before it retries, which most clients do not |
 
 Rules are taken before the fuzzer: a request a rule fails is not fuzzed.
+
+## ScyllaDB's S3 mock
+
+The S3 facade also takes faults as ScyllaDB's S3 mock server
+(`test/pylib/s3_server_mock.py`) does, so that the tests written against it
+run against Labaz: `PUT /?Key=/<bucket>/<key>&Policy=<n>` replaces the
+object's policy with policy `n`:
+
+| Policy | Fails |
+|---|---|
+| 0 | Nothing |
+| 1 | Once: CompleteMultipartUpload, with `InternalError` in a 200 reply; and the key in a DeleteObjects, with `InternalError` |
+| 2 | Always: CompleteMultipartUpload, with `InvalidAction` in a 200 reply; AbortMultipartUpload, with 404 `NoSuchUpload`; the key in a DeleteObjects, with `AccessDenied` |
+| 3 | Always, as policy 1 |
+
+The policy is a group of rules, which the state lists with
+`"group": "s3-mock:/<bucket>/<key>"`. With policy 1, each of its rules is
+taken once.
