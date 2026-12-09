@@ -159,9 +159,9 @@ future<object_info> storage_service::head_object(sstring bucket, sstring key) {
     });
 }
 
-future<> storage_service::delete_object(sstring bucket, sstring key) {
-    return invoke_on(owner_of(bucket, key), [bucket, key] (storage& s) {
-        return s.delete_object(bucket, key);
+future<> storage_service::delete_object(sstring bucket, sstring key, precondition pre) {
+    return invoke_on(owner_of(bucket, key), [bucket, key, pre] (storage& s) {
+        return s.delete_object(bucket, key, pre);
     });
 }
 

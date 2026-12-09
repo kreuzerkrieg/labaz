@@ -45,7 +45,7 @@ and the epoch as `timeCreated`: the storage does not keep any of them.
 | get | `GET /storage/v1/b/{bucket}/o/{object}` | the object resource, or with `alt=media` the data |
 | get (data) | `GET /download/storage/v1/b/{bucket}/o/{object}?alt=media` | |
 | list | `GET /storage/v1/b/{bucket}/o` | see below |
-| delete | `DELETE /storage/v1/b/{bucket}/o/{object}` | 204, or `notFound` |
+| delete | `DELETE /storage/v1/b/{bucket}/o/{object}` | 204, or `notFound`; see below |
 | insert | `POST /upload/storage/v1/b/{bucket}/o?uploadType=...` | see below |
 | rewrite | `POST /storage/v1/b/{bucket}/o/{object}/rewriteTo/b/{bucket}/o/{object}` | see below |
 | copy | `POST /storage/v1/b/{bucket}/o/{object}/copyTo/b/{bucket}/o/{object}` | see below |
@@ -77,6 +77,9 @@ with no body). Data reads take a single `Range: bytes=...` (`206` with
 `Content-Range`; an unparsable one is ignored) and reply with
 `x-goog-generation`, `x-goog-metageneration`,
 `x-goog-stored-content-length` and, for the whole object, `x-goog-hash`.
+
+A delete takes `generation`, which must be the current one (`notFound`
+otherwise), and `ifGenerationMatch` (`412` when it does not hold).
 
 Listing supports `prefix`, `delimiter` (`prefixes`), `maxResults` (up to
 1000), `pageToken` and `startOffset`. Names are listed in byte order. `items`
@@ -145,8 +148,8 @@ combined from the sources', and no MD5.
 - Authentication.
 - Checksums given with a copy.
 - Patching objects or buckets, object versions, ACLs, `endOffset`,
-  `matchGlob` and `versions` in listings, preconditions on deletes, and the
-  preconditions other than `ifGenerationMatch` on uploads.
+  `matchGlob` and `versions` in listings, and the preconditions other than
+  `ifGenerationMatch` on deletes and uploads.
 - Checksums given with a resumable upload.
 - Stored system metadata: `contentType` and the like are ignored.
 - The XML API.

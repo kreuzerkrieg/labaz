@@ -203,7 +203,7 @@ protected:
     virtual future<> abort_session(sstring bucket, sstring key, session_id id) = 0;
     virtual future<object_info> head_object(sstring bucket, sstring key) = 0;
     virtual future<object_reader> read_object(sstring bucket, sstring key, std::optional<byte_range> range) = 0;
-    virtual future<> delete_object(sstring bucket, sstring key) = 0;
+    virtual future<> delete_object(sstring bucket, sstring key, precondition pre) = 0;
     virtual future<object_info> update_object(sstring bucket, sstring key, attrs_update update, precondition pre) = 0;
     virtual future<listing> list_objects(sstring bucket, sstring prefix, sstring start_after, unsigned max_keys) = 0;
 
@@ -285,7 +285,8 @@ public:
 
     future<object_info> head_object(sstring bucket, sstring key);
     future<object_reader> read_object(sstring bucket, sstring key, std::optional<byte_range> range);
-    future<> delete_object(sstring bucket, sstring key);
+    /// `pre` is checked against the version deleted.
+    future<> delete_object(sstring bucket, sstring key, precondition pre = {});
     /// Replaces the attributes of the object's current version that the
     /// update has, in place: the data, the generation and the modification
     /// time stay. `pre` is checked against that version.

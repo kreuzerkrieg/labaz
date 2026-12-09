@@ -679,9 +679,12 @@ public:
         co_return object_reader{std::move(m.info), input_stream<char>(std::move(src))};
     }
 
-    future<> delete_object(sstring bucket, sstring key) override {
+    future<> delete_object(sstring bucket, sstring key, precondition pre) override {
         auto lock = co_await write_lock("delete", bucket, key);
         auto m = co_await load_meta(bucket, key);
+        if (pre.generation_match && *pre.generation_match != m.info.generation) {
+            fail(errc::precondition_failed, fmt::format("generation is {}, not {}", m.info.generation, *pre.generation_match));
+        }
         auto dir = object_dir(bucket, key);
         co_await remove_file((dir / meta_name).native());
         unindex(bucket, key);
