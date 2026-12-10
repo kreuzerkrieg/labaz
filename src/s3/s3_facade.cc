@@ -1128,6 +1128,18 @@ static std::optional<sstring> authenticate(const request& req, const auth_config
                        "The request signature we calculated does not match the signature you provided. "
                        "Check your key and signing method.");
     }
+    auto signed_names = split(auth.signed_headers, ";");
+    for (auto& [name, value] : req._headers) {
+        std::string lower(name);
+        std::ranges::transform(lower, lower.begin(), [] (char c) { return std::tolower(c); });
+        // x-amz-content-sha256 is the canonical request's payload field,
+        // so it is covered whether it is listed or not.
+        bool must_sign = lower == "host" || lower == "content-md5"
+            || (lower.starts_with("x-amz-") && lower != "x-amz-content-sha256");
+        if (must_sign && std::ranges::find(signed_names, lower) == signed_names.end()) {
+            throw s3_error(status::forbidden, "AccessDenied", "There were headers present in the request which were not signed");
+        }
+    }
     return body_hash;
 }
 
