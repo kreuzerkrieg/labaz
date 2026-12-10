@@ -332,16 +332,6 @@ static void reject_query_params(const request& req, std::initializer_list<std::s
     }
 }
 
-// Fails requests with any of the headers, which select features that are
-// not implemented.
-static void reject_headers(const request& req, std::initializer_list<std::string_view> headers) {
-    for (auto h : headers) {
-        if (req._headers.contains(sstring(h))) {
-            throw not_implemented(fmt::format("The '{}' header", h));
-        }
-    }
-}
-
 static user_metadata metadata_from_headers(const request& req) {
     user_metadata ret;
     for_each_prefixed_header(req, meta_header_prefix, [&] (const sstring& k, const sstring& value) {
@@ -395,20 +385,6 @@ static object_tags tags_from_headers(const request& req) {
         add_tag(tags, std::move(key), std::move(value));
     }
     return tags;
-}
-
-// The precondition of a write: only If-None-Match: * (the key must not
-// exist) is supported.
-static precondition write_precondition(const request& req) {
-    reject_headers(req, {"If-Match"});
-    precondition pre;
-    if (req._headers.contains("If-None-Match")) {
-        if (req.get_header("If-None-Match") != "*") {
-            throw not_implemented("An If-None-Match header other than '*'");
-        }
-        pre.generation_match = 0;
-    }
-    return pre;
 }
 
 // An algorithm of the x-amz-checksum-* headers, by its name in them
@@ -574,10 +550,10 @@ static checksum_algorithm upload_algorithm(const std::set<checksum_algorithm>& a
 
 // Whether a multipart upload's checksum of the algorithm is COMPOSITE (a
 // checksum of its parts' ones) rather than FULL_OBJECT (of all its data).
-// Only S3's default type of each algorithm is supported: COMPOSITE, but
-// for CRC64NVME, which can only be FULL_OBJECT.
-static bool is_composite(checksum_algorithm alg) {
-    return alg != checksum_algorithm::crc64nvme;
+// CRC64NVME can only be FULL_OBJECT, CRC32 and CRC32C are COMPOSITE unless
+// the upload asked for FULL_OBJECT, and the others can only be COMPOSITE.
+static bool is_composite(checksum_algorithm alg, bool full_object) {
+    return alg != checksum_algorithm::crc64nvme && !full_object;
 }
 
 // The name of an algorithm in x-amz-checksum-algorithm and XML elements.
@@ -597,7 +573,7 @@ struct s3_checksum {
 
 static std::optional<s3_checksum> object_checksum(const object_info& info) {
     auto alg = upload_algorithm(info.attrs.checksums);
-    if (info.upload == upload_kind::multipart && is_composite(alg)) {
+    if (info.upload == upload_kind::multipart && is_composite(alg, info.attrs.full_object_checksums)) {
         auto sum = composite_checksum(info, alg);
         if (!sum) {
             return std::nullopt;
@@ -704,6 +680,8 @@ static object_tags parse_tagging(std::string_view body) {
 struct objects_to_delete {
     bool quiet;
     std::vector<sstring> keys;
+    // The ETag each key must have to be deleted, if any.
+    std::vector<std::optional<sstring>> etags;
 };
 
 // Parses a DeleteObjects request body.
@@ -717,18 +695,20 @@ static objects_to_delete parse_objects_to_delete(std::string_view body) {
     if (!root) {
         throw malformed_xml();
     }
-    objects_to_delete ret{root.child("Quiet").text().as_bool(), {}};
+    objects_to_delete ret{root.child("Quiet").text().as_bool(), {}, {}};
     for (auto o : root.children("Object")) {
         auto key = o.child("Key");
         if (!key) {
             throw malformed_xml();
         }
-        for (auto name : {"VersionId", "ETag", "LastModifiedTime", "Size"}) {
+        for (auto name : {"VersionId", "LastModifiedTime", "Size"}) {
             if (o.child(name)) {
                 throw not_implemented(fmt::format("The {} of an object to delete", name));
             }
         }
         ret.keys.emplace_back(key.child_value());
+        auto tag = o.child("ETag");
+        ret.etags.push_back(tag ? std::optional<sstring>(tag.child_value()) : std::nullopt);
     }
     if (ret.keys.empty() || ret.keys.size() > max_delete_keys) {
         throw malformed_xml();
@@ -1307,7 +1287,7 @@ private:
         std::vector<std::optional<s3_error>> errors(objects.keys.size());
         co_await max_concurrent_for_each(std::views::iota(size_t(0), objects.keys.size()), delete_concurrency,
                 [&] (size_t i) -> future<> {
-            errors[i] = co_await delete_key(bucket, objects.keys[i]);
+            errors[i] = co_await delete_key(bucket, objects.keys[i], objects.etags[i]);
         });
 
         xml_writer w;
@@ -1327,10 +1307,13 @@ private:
         co_return xml_reply(std::move(rep), w);
     }
 
-    future<std::optional<s3_error>> delete_key(const sstring& bucket, const sstring& key) {
+    future<std::optional<s3_error>> delete_key(const sstring& bucket, const sstring& key,
+                                               const std::optional<sstring>& if_match) {
         try {
             check_key(key);
-            co_await _storage.delete_object(bucket, key);
+            if (auto pre = co_await delete_precondition(bucket, key, if_match)) {
+                co_await _storage.delete_object(bucket, key, *pre);
+            }
         } catch (const s3_error& e) {
             co_return e;
         } catch (const storage_error& e) {
@@ -1545,7 +1528,6 @@ private:
     future<std::unique_ptr<reply>> put_whole_object(request& req, std::unique_ptr<reply> rep) {
         reject_query_params(req, {"acl", "legal-hold", "retention"});
         check_plain_body(req);
-        auto pre = write_precondition(req);
         auto sums = upload_checksums_from_headers(req);
         object_attrs attrs;
         attrs.metadata = metadata_from_headers(req);
@@ -1565,6 +1547,9 @@ private:
                 auto in = make_verifying_stream(*req.content_stream, std::move(sums.expected));
                 co_await _storage.write_part(bucket, key, id, 1, in);
             }
+            // Checked once the body is read, so that a client sending all
+            // of it before reading the reply gets the failure, not a reset.
+            auto pre = co_await write_precondition(req, bucket, key);
             info = co_await _storage.commit_session(bucket, key, id, {1}, pre, upload_kind::single);
         } catch (...) {
             ex = std::current_exception();
@@ -1581,6 +1566,65 @@ private:
             add_checksum_headers(*rep, *c);
         }
         co_return empty_reply(std::move(rep), status::ok);
+    }
+
+    future<std::optional<object_info>> head_if_exists(const sstring& bucket, const sstring& key) {
+        auto f = co_await coroutine::as_future(_storage.head_object(bucket, key));
+        if (f.failed()) {
+            auto ex = f.get_exception();
+            if (!is_storage_error(ex, errc::no_such_key)) {
+                std::rethrow_exception(ex);
+            }
+            co_return std::nullopt;
+        }
+        co_return f.get();
+    }
+
+    // The precondition of a write of the key, from If-Match and
+    // If-None-Match. An ETag is resolved to the generation that has it,
+    // which the write is conditioned on, so that a change in between fails
+    // the write too.
+    future<precondition> write_precondition(const request& req, const sstring& bucket, const sstring& key) {
+        bool if_match = req._headers.contains("If-Match");
+        bool if_none_match = req._headers.contains("If-None-Match");
+        precondition pre;
+        if (!if_match && (!if_none_match || req.get_header("If-None-Match") == "*")) {
+            if (if_none_match) {
+                pre.generation_match = 0;
+            }
+            co_return pre;
+        }
+        auto info = co_await head_if_exists(bucket, key);
+        if (!info) {
+            if (if_match) {
+                throw storage_error(errc::no_such_key, "no such key");
+            }
+            pre.generation_match = 0;
+            co_return pre;
+        }
+        if ((if_match && !etag_listed(req.get_header("If-Match"), etag(*info), false))
+                || (if_none_match && etag_listed(req.get_header("If-None-Match"), etag(*info), true))) {
+            throw storage_error(errc::precondition_failed, "precondition failed");
+        }
+        pre.generation_match = info->generation;
+        co_return pre;
+    }
+
+    // The precondition to delete the key with, given the ETag it must have;
+    // nullopt if there is no such key, which is deleted then.
+    future<std::optional<precondition>> delete_precondition(const sstring& bucket, const sstring& key,
+                                                            const std::optional<sstring>& if_match) {
+        if (!if_match) {
+            co_return precondition{};
+        }
+        auto info = co_await head_if_exists(bucket, key);
+        if (!info) {
+            co_return std::nullopt;
+        }
+        if (!etag_listed(*if_match, etag(*info), false)) {
+            throw storage_error(errc::precondition_failed, "precondition failed");
+        }
+        co_return precondition{.generation_match = info->generation};
     }
 
     // The version of a copy's source to copy, which the
@@ -1603,10 +1647,6 @@ private:
         auto bucket = bucket_param(req);
         auto key = key_param(req);
         auto src = copy_source(req);
-        if (src.bucket != bucket) {
-            throw not_implemented("Copying from another bucket");
-        }
-        auto pre = write_precondition(req);
         auto directive = req.get_header("x-amz-metadata-directive");
         if (!directive.empty() && directive != "COPY" && directive != "REPLACE") {
             throw invalid_argument("Unknown metadata directive.");
@@ -1622,16 +1662,17 @@ private:
         if (tagging_directive == "REPLACE") {
             tags = tags_from_headers(req);
         }
-        if (src.key == key && !replace) {
+        if (src.bucket == bucket && src.key == key && !replace) {
             throw invalid_request("This copy request is illegal because it is trying to copy an object to itself "
                                   "without changing the object's metadata, storage class, website redirect location "
                                   "or encryption attributes.");
         }
         auto alg = requested_algorithm(req);
+        auto pre = co_await write_precondition(req, bucket, key);
 
         object_info info;
         for (;;) {
-            auto src_info = co_await copy_source_info(req, bucket, src.key);
+            auto src_info = co_await copy_source_info(req, src.bucket, src.key);
             object_attrs attrs;
             attrs.metadata = replace ? metadata_from_headers(req) : src_info.attrs.metadata;
             attrs.tags = tags ? *tags : src_info.attrs.tags;
@@ -1642,7 +1683,7 @@ private:
             bool copied = false;
             std::exception_ptr ex;
             try {
-                co_await _storage.copy_part(bucket, key, id, 1, src.key, std::nullopt,
+                co_await _storage.copy_part(bucket, key, id, 1, src.bucket, src.key, std::nullopt,
                                             precondition{src_info.generation});
                 copied = true;
                 info = co_await _storage.commit_session(bucket, key, id, {1}, pre, upload_kind::single);
@@ -1675,7 +1716,15 @@ private:
     future<std::unique_ptr<reply>> delete_whole_object(request& req, std::unique_ptr<reply> rep) {
         reject_query_params(req, {"tagging", "versionId"});
         try {
-            co_await _storage.delete_object(bucket_param(req), key_param(req));
+            auto bucket = bucket_param(req);
+            auto key = key_param(req);
+            std::optional<sstring> if_match;
+            if (req._headers.contains("If-Match")) {
+                if_match = req.get_header("If-Match");
+            }
+            if (auto pre = co_await delete_precondition(bucket, key, if_match)) {
+                co_await _storage.delete_object(bucket, key, *pre);
+            }
         } catch (const storage_error& e) {
             // Deleting a key that does not exist succeeds.
             if (e.code() != errc::no_such_key) {
@@ -1734,10 +1783,8 @@ private:
             if (type != "COMPOSITE" && type != "FULL_OBJECT") {
                 throw invalid_request("Value for x-amz-checksum-type header is invalid.");
             }
-            if ((type == "COMPOSITE") != is_composite(*alg)) {
-                if (*alg == checksum_algorithm::crc32 || *alg == checksum_algorithm::crc32c) {
-                    throw not_implemented(fmt::format("The {} checksum type of {}", type, algorithm_name(*alg)));
-                }
+            attrs.full_object_checksums = type == "FULL_OBJECT" && is_crc(*alg);
+            if ((type == "COMPOSITE") != is_composite(*alg, attrs.full_object_checksums)) {
                 throw invalid_request(fmt::format("The {} checksum type cannot be used with the {} checksum algorithm.",
                                                   type, algorithm_name(*alg)));
             }
@@ -1745,10 +1792,11 @@ private:
 
         auto bucket = bucket_param(req);
         auto key = key_param(req);
+        bool full_object = attrs.full_object_checksums;
         auto id = co_await _storage.open_session(bucket, key, std::move(attrs));
         if (alg) {
             rep->add_header("x-amz-checksum-algorithm", algorithm_name(*alg));
-            rep->add_header("x-amz-checksum-type", is_composite(*alg) ? "COMPOSITE" : "FULL_OBJECT");
+            rep->add_header("x-amz-checksum-type", is_composite(*alg, full_object) ? "COMPOSITE" : "FULL_OBJECT");
         }
         xml_writer w;
         w.root("InitiateMultipartUploadResult");
@@ -1812,21 +1860,18 @@ private:
         auto key = key_param(req);
         auto id = req.get_query_param("uploadId");
         auto src = copy_source(req);
-        if (src.bucket != bucket) {
-            throw not_implemented("Copying from another bucket");
-        }
         auto range = copy_source_range(req);
         auto session = co_await _storage.describe_session(bucket, key, id);
         auto alg = upload_algorithm(session.attrs.checksums);
 
         part_info p;
         for (;;) {
-            auto src_info = co_await copy_source_info(req, bucket, src.key);
+            auto src_info = co_await copy_source_info(req, src.bucket, src.key);
             if (range && *range->last >= src_info.size) {
                 throw invalid_argument(fmt::format("Range specified is not valid for source object of size: {}",
                                                    src_info.size));
             }
-            auto f = co_await coroutine::as_future(_storage.copy_part(bucket, key, id, number, src.key, range,
+            auto f = co_await coroutine::as_future(_storage.copy_part(bucket, key, id, number, src.bucket, src.key, range,
                                                                       precondition{src_info.generation}));
             if (!f.failed()) {
                 p = f.get();
@@ -1851,7 +1896,6 @@ private:
     }
 
     future<std::unique_ptr<reply>> complete_multipart_upload(request& req, std::unique_ptr<reply> rep) {
-        auto pre = write_precondition(req);
         auto bucket = bucket_param(req);
         auto key = key_param(req);
         auto id = req.get_query_param("uploadId");
@@ -1866,7 +1910,9 @@ private:
         }
 
         // A completed upload is no session any more, and completing it
-        // again gets the same reply from the storage.
+        // again gets the same reply from the storage, whatever the object
+        // it made says to the conditions.
+        precondition pre;
         auto f = co_await coroutine::as_future(_storage.describe_session(bucket, key, id));
         if (f.failed()) {
             auto ex = f.get_exception();
@@ -1879,6 +1925,7 @@ private:
             }
         } else {
             check_completed_parts(req, f.get(), parts);
+            pre = co_await write_precondition(req, bucket, key);
         }
 
         auto info = co_await _storage.commit_session(bucket, key, id, std::move(numbers), pre, upload_kind::multipart);
@@ -2005,7 +2052,7 @@ private:
         w.open("Owner").element("ID", owner_id).element("DisplayName", owner_id).close("Owner");
         w.element("StorageClass", "STANDARD");
         w.element("ChecksumAlgorithm", algorithm_name(alg));
-        w.element("ChecksumType", is_composite(alg) ? "COMPOSITE" : "FULL_OBJECT");
+        w.element("ChecksumType", is_composite(alg, session.attrs.full_object_checksums) ? "COMPOSITE" : "FULL_OBJECT");
         w.close("ListPartsResult");
         co_return xml_reply(std::move(rep), w);
     }

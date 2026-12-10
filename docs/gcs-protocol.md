@@ -11,6 +11,11 @@ served differently from GCS.
 
 Requests are not authenticated: the `Authorization` header is not checked.
 
+`fields` selects the members of a JSON reply to keep, as GCS's partial
+responses do: `a,b`, `a/b`, `a(b,c)` and `*`, where a selection under an
+array applies to each of its elements. A selection that does not parse
+fails the request with `invalid` before it does anything.
+
 Errors are GCS's JSON documents:
 
 ```json
@@ -50,6 +55,7 @@ and the epoch as `timeCreated`: the storage does not keep any of them.
 | rewrite | `POST /storage/v1/b/{bucket}/o/{object}/rewriteTo/b/{bucket}/o/{object}` | see below |
 | copy | `POST /storage/v1/b/{bucket}/o/{object}/copyTo/b/{bucket}/o/{object}` | see below |
 | compose | `POST /storage/v1/b/{bucket}/o/{object}/compose` | see below |
+| move | `POST /storage/v1/b/{bucket}/o/{object}/moveTo/o/{object}` | see below |
 
 Object names are a single URL-encoded path segment (`a%2Fb`). They are up to
 1024 bytes, may not be `.` or `..` or contain line breaks, as GCS's rules
@@ -82,8 +88,17 @@ A delete takes `generation`, which must be the current one (`notFound`
 otherwise), and `ifGenerationMatch` (`412` when it does not hold).
 
 Listing supports `prefix`, `delimiter` (`prefixes`), `maxResults` (up to
-1000), `pageToken` and `startOffset`. Names are listed in byte order. `items`
-and `prefixes` are left out when empty, as GCS does.
+1000), `pageToken`, `startOffset`, `endOffset` and `matchGlob`. Names are
+listed in byte order. `items` and `prefixes` are left out when empty, as GCS
+does.
+
+- `endOffset` lists no name from it on.
+- `matchGlob` lists only the names it matches, before they are rolled up
+  into `prefixes`: `*` is any characters but `/`, `**` any characters,
+  `**/` also no directory, `?` one character but `/`, `[abc]`, `[a-c]` and
+  `[!abc]` one character of a set or not, and `{a,b}` either pattern. An
+  unclosed `[` or `{`, or a range that ends before it starts, is
+  `invalid`.
 
 ## Uploads
 
@@ -96,8 +111,9 @@ published; `0` means the object must not exist.
   resource's `md5Hash` and `crc32c`, if any, are verified (`invalid`).
 - `uploadType=resumable`: starts a resumable upload of the object resource
   in the body (if any) and replies with its session URI in `Location`: the
-  same path with `upload_id`, and `name` and `ifGenerationMatch`, so that
-  the URI has all the session needs. A session is a storage session, kept
+  same path with `upload_id`, and `name`, `ifGenerationMatch` and the
+  resource's `md5Hash` and `crc32c`, so that the URI has all the session
+  needs. A session is a storage session, kept
   in memory: sessions do not survive a restart.
 
 Chunks of a resumable upload are `PUT` to the session URI with a
@@ -118,10 +134,16 @@ An incomplete upload is answered with `308` and, once it holds any data, a
 its resource; asking again, or sending the last chunk again, gets the same
 resource. `DELETE` on the session URI cancels the upload with `499`.
 
+The `md5Hash` and `crc32c` of the resource that started the upload, and the
+`X-Goog-Hash` (`crc32c=<base64>,md5=<base64>`) of the request that completes
+it, are checked against the data before the object is published. A
+mismatch fails with `invalid` and ends the upload. The MD5 of the data is
+kept up to date as the chunks come in, since it does not combine from
+theirs.
+
 ## Copies
 
-`rewriteTo` and `copyTo` copy an object of the same bucket; another bucket
-fails with `notImplemented`.
+`rewriteTo` and `copyTo` copy an object into any bucket.
 
 - The copy takes the `metadata` of the request's object resource, or else
   the source's. Its checksums are those of the data, so a copy of a
@@ -135,6 +157,12 @@ fails with `notImplemented`.
 - `rewriteTo` copies all at once: its reply is `done`, with the resource,
   and has no `rewriteToken`. A request with one is `invalid`.
 
+`moveTo` renames an object within its bucket: it copies the object as
+`rewriteTo` does, with the same conditions, and deletes the version of the
+source it copied. The source and destination names must differ
+(`invalid`). Unlike GCS's, the move is not atomic: a reader can see both
+objects in between, and a source written meanwhile stays.
+
 `compose` makes a composite object of up to 32 objects of the bucket, in
 order; a source may be listed more than once, and may be the destination.
 A source's `generation` other than its current one gives `notFound`, and its
@@ -144,12 +172,10 @@ combined from the sources', and no MD5.
 
 ## Not supported yet
 
-- `moveTo`, and copying to another bucket.
 - Authentication.
 - Checksums given with a copy.
-- Patching objects or buckets, object versions, ACLs, `endOffset`,
-  `matchGlob` and `versions` in listings, and the preconditions other than
-  `ifGenerationMatch` on deletes and uploads.
-- Checksums given with a resumable upload.
+- Patching objects or buckets, object versions, ACLs, `versions` in
+  listings, and the preconditions other than `ifGenerationMatch` on deletes
+  and uploads.
 - Stored system metadata: `contentType` and the like are ignored.
 - The XML API.

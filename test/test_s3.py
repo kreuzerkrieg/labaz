@@ -8,7 +8,9 @@ in test_objects.py."""
 import base64
 import datetime
 import hashlib
+import http.client
 import os
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 import boto3
@@ -101,6 +103,77 @@ def test_if_none_match_star(s3):
     s3.put_object(Bucket="bkt", Key="k", Body=b"1", IfNoneMatch="*")
     expect_error("PreconditionFailed", 412, s3.put_object, Bucket="bkt", Key="k", Body=b"2", IfNoneMatch="*")
     assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"1"
+
+
+@pytest.mark.parametrize("exists, conditions, error", [
+    (True, {"IfMatch": "ETAG"}, None),
+    (True, {"IfMatch": "*"}, None),
+    (True, {"IfMatch": '"other"'}, ("PreconditionFailed", 412)),
+    (False, {"IfMatch": "*"}, ("NoSuchKey", 404)),
+    (False, {"IfMatch": '"other"'}, ("NoSuchKey", 404)),
+    (True, {"IfNoneMatch": "ETAG"}, ("PreconditionFailed", 412)),
+    (True, {"IfNoneMatch": '"other"'}, None),
+    (False, {"IfNoneMatch": '"other"'}, None),
+])
+@pytest.mark.parametrize("write", ["put", "copy", "complete"])
+def test_conditional_write(s3, write, exists, conditions, error):
+    """If-Match and If-None-Match, of the key's ETag, another one or *."""
+    s3.put_object(Bucket="bkt", Key="src", Body=b"new")
+    etag = s3.put_object(Bucket="bkt", Key="k", Body=b"old")["ETag"] if exists else '"none"'
+    if not exists:
+        s3.delete_object(Bucket="bkt", Key="k")
+    conditions = {k: etag if v == "ETAG" else v for k, v in conditions.items()}
+    if write == "put":
+        def do():
+            s3.put_object(Bucket="bkt", Key="k", Body=b"new", **conditions)
+    elif write == "copy":
+        def do():
+            s3.copy_object(Bucket="bkt", Key="k", CopySource="bkt/src", **conditions)
+    else:
+        u, listed = upload(s3, "k", [b"new"])
+
+        def do():
+            return complete(s3, "k", u, listed, **conditions)
+    if error:
+        expect_error(*error, do)
+        if exists:
+            assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"old"
+    else:
+        first = do()
+        assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"new"
+        if write == "complete":
+            # A retry gets the same reply, though the key is no longer what
+            # the conditions held for.
+            assert do()["ETag"] == first["ETag"]
+
+
+def test_conditional_put_large_body(s3_url):
+    """A failed condition is reported once the body is read, so a client
+    that sends all of it before reading the reply gets the 412."""
+    requests.put(f"{s3_url}/bkt")
+    requests.put(f"{s3_url}/bkt/k", data=b"old")
+    # Unlike requests, http.client gives up on a reply that comes before
+    # the body is sent.
+    conn = http.client.HTTPConnection(urllib.parse.urlsplit(s3_url).netloc)
+    conn.request("PUT", "/bkt/k", body=b"x" * (16 << 20), headers={"If-Match": '"other"'})
+    assert conn.getresponse().status == 412
+
+
+def test_conditional_copy_checks_request_first(s3):
+    """An invalid copy is refused as such, whatever its conditions."""
+    s3.put_object(Bucket="bkt", Key="k", Body=b"x")
+    expect_error("InvalidRequest", 400, s3.copy_object, Bucket="bkt", Key="k", CopySource="bkt/k",
+                 IfMatch='"other"')
+
+
+def test_conditional_delete(s3):
+    """DeleteObject with If-Match deletes the key only if it has the ETag,
+    and a key that does not exist, as it deletes one without."""
+    etag = s3.put_object(Bucket="bkt", Key="k", Body=b"x")["ETag"]
+    expect_error("PreconditionFailed", 412, s3.delete_object, Bucket="bkt", Key="k", IfMatch='"other"')
+    s3.delete_object(Bucket="bkt", Key="k", IfMatch=etag)
+    assert "Contents" not in s3.list_objects_v2(Bucket="bkt")
+    s3.delete_object(Bucket="bkt", Key="k", IfMatch=etag)
 
 
 def test_key_too_long(s3):
@@ -320,6 +393,21 @@ def test_multipart_checksum(s3, alg):
     assert (h[arg], h["ChecksumType"]) == (expected, type)
 
 
+@pytest.mark.parametrize("alg", ["crc32", "crc32c"])
+def test_multipart_full_object_checksum(s3, alg):
+    """A CRC32 or CRC32C upload asked to be FULL_OBJECT has the CRC of all
+    its data, which CompleteMultipartUpload checks if it is given."""
+    parts = [os.urandom(PART_SIZE), os.urandom(1000)]
+    arg, expected = f"Checksum{alg.upper()}", b64(digest(alg, b"".join(parts)))
+    u, listed = upload(s3, "k", parts, ChecksumAlgorithm=alg.upper(), ChecksumType="FULL_OBJECT")
+    assert s3.list_parts(Bucket="bkt", Key="k", UploadId=u)["ChecksumType"] == "FULL_OBJECT"
+    expect_error("BadDigest", 400, complete, s3, "k", u, listed, **{arg: b64(digest(alg, b"x"))})
+    r = complete(s3, "k", u, listed, **{arg: expected})
+    assert (r[arg], r["ChecksumType"]) == (expected, "FULL_OBJECT")
+    h = s3.head_object(Bucket="bkt", Key="k", ChecksumMode="ENABLED")
+    assert (h[arg], h["ChecksumType"]) == (expected, "FULL_OBJECT")
+
+
 @pytest.mark.parametrize("alg, type", [("SHA256", "FULL_OBJECT"), ("CRC64NVME", "COMPOSITE")])
 def test_multipart_invalid_checksum_type(s3, alg, type):
     expect_error("InvalidRequest", 400, s3.create_multipart_upload, Bucket="bkt", Key="k",
@@ -468,6 +556,21 @@ def test_copy_onto_itself_needs_replace(s3):
     assert (h["Metadata"], s3.get_object(Bucket="bkt", Key="k")["Body"].read()) == ({}, b"x")
 
 
+def test_copy_from_another_bucket(s3):
+    """The source can be in another bucket, with the same key too, which
+    needs no REPLACE then."""
+    s3.create_bucket(Bucket="src")
+    s3.put_object(Bucket="src", Key="k", Body=b"data", Metadata={"m": "v"}, Tagging="t=1")
+    s3.copy_object(Bucket="bkt", Key="k", CopySource={"Bucket": "src", "Key": "k"})
+    h = s3.head_object(Bucket="bkt", Key="k")
+    assert (h["Metadata"], h["ETag"]) == ({"m": "v"}, md5_etag(b"data"))
+    assert s3.get_object_tagging(Bucket="bkt", Key="k")["TagSet"] == [{"Key": "t", "Value": "1"}]
+    assert s3.get_object(Bucket="bkt", Key="k")["Body"].read() == b"data"
+    assert s3.get_object(Bucket="src", Key="k")["Body"].read() == b"data"
+    expect_error("NoSuchKey", 404, s3.copy_object, Bucket="bkt", Key="k", CopySource={"Bucket": "src", "Key": "no"})
+    expect_error("NoSuchBucket", 404, s3.copy_object, Bucket="bkt", Key="k", CopySource={"Bucket": "nosuch", "Key": "k"})
+
+
 @pytest.mark.parametrize("conditions, ok", [
     ({"CopySourceIfMatch": "{etag}"}, True),
     ({"CopySourceIfMatch": '"other"'}, False),
@@ -549,6 +652,19 @@ def test_upload_part_copy(s3):
     assert (r2["ETag"], r2["ChecksumSHA256"]) == (md5_etag(data[1:4]), b64(digest("sha256", data[1:4])))
     r = complete(s3, "dst", u, [{"PartNumber": 1, "ETag": r1["ETag"]}, {"PartNumber": 2, "ETag": r2["ETag"]}])
     assert (r["ETag"], r["ChecksumSHA256"]) == (multipart_etag([data, data[1:4]]), composite("sha256", [data, data[1:4]]))
+    assert s3.get_object(Bucket="bkt", Key="dst")["Body"].read() == data + data[1:4]
+
+
+def test_upload_part_copy_from_another_bucket(s3):
+    s3.create_bucket(Bucket="src")
+    data = os.urandom(PART_SIZE)
+    s3.put_object(Bucket="src", Key="src", Body=data)
+    u = s3.create_multipart_upload(Bucket="bkt", Key="dst")["UploadId"]
+    r1 = s3.upload_part_copy(Bucket="bkt", Key="dst", UploadId=u, PartNumber=1,
+                             CopySource={"Bucket": "src", "Key": "src"})["CopyPartResult"]
+    r2 = s3.upload_part_copy(Bucket="bkt", Key="dst", UploadId=u, PartNumber=2, CopySourceRange="bytes=1-3",
+                             CopySource={"Bucket": "src", "Key": "src"})["CopyPartResult"]
+    complete(s3, "dst", u, [{"PartNumber": 1, "ETag": r1["ETag"]}, {"PartNumber": 2, "ETag": r2["ETag"]}])
     assert s3.get_object(Bucket="bkt", Key="dst")["Body"].read() == data + data[1:4]
 
 
@@ -659,7 +775,17 @@ def test_delete_objects_checksums(s3_url, s3):
     assert r.status_code == 200, r.content
 
 
-@pytest.mark.parametrize("extra", ["<VersionId>1</VersionId>", "<ETag>\"x\"</ETag>",
+def test_delete_objects_if_match(s3):
+    etag = s3.put_object(Bucket="bkt", Key="a", Body=b"x")["ETag"]
+    s3.put_object(Bucket="bkt", Key="b", Body=b"y")
+    r = s3.delete_objects(Bucket="bkt", Delete={"Objects": [
+        {"Key": "a", "ETag": etag}, {"Key": "b", "ETag": etag}, {"Key": "nope", "ETag": etag}]})
+    assert [d["Key"] for d in r["Deleted"]] == ["a", "nope"]
+    assert [(e["Key"], e["Code"]) for e in r["Errors"]] == [("b", "PreconditionFailed")]
+    assert [o["Key"] for o in s3.list_objects_v2(Bucket="bkt")["Contents"]] == ["b"]
+
+
+@pytest.mark.parametrize("extra", ["<VersionId>1</VersionId>",
                                    "<LastModifiedTime>2026-01-01T00:00:00Z</LastModifiedTime>", "<Size>1</Size>"])
 def test_delete_objects_not_implemented(s3_url, s3, extra):
     s3.put_object(Bucket="bkt", Key="k", Body=b"x")
@@ -1024,14 +1150,9 @@ def test_error_reply(s3_url, s3):
 @pytest.mark.parametrize("method, path, headers", [
     ("GET", "/bkt/k?tagging&versionId=1", {}),
     ("DELETE", "/bkt/k?tagging&versionId=1", {}),
-    ("PUT", "/bkt/k", {"x-amz-copy-source": "/bkt2/k"}),
     ("PUT", "/bkt/k", {"x-amz-copy-source": "/bkt/k?versionId=1", "x-amz-metadata-directive": "REPLACE"}),
-    ("PUT", "/bkt/k", {"If-Match": '"x"'}),
-    ("PUT", "/bkt/k", {"If-None-Match": '"x"'}),
     ("PUT", "/bkt/k", {"x-amz-content-sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"}),
     ("PUT", "/bkt/k", {"Content-Encoding": "aws-chunked"}),
-    ("POST", "/bkt/k?uploads", {"x-amz-checksum-algorithm": "CRC32", "x-amz-checksum-type": "FULL_OBJECT"}),
-    ("PUT", "/bkt/k?partNumber=1&uploadId=x", {"x-amz-copy-source": "/bkt2/k"}),
     ("GET", "/bkt?uploads", {}),
     ("GET", "/bkt/k?versionId=1", {}),
     ("GET", "/bkt?versioning", {}),

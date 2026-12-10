@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <functional>
+#include <string_view>
 #include <vector>
 
 #include <seastar/core/future.hh>
@@ -24,6 +26,10 @@ struct list_request {
     // List what follows this key, or with `inclusive`, this key on.
     sstring after;
     bool inclusive = false;
+    // List no key from this one on, unless empty.
+    sstring before;
+    // List only the keys it accepts, if set.
+    std::function<bool(std::string_view)> filter;
     unsigned max_entries = 1000;
 };
 

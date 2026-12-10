@@ -39,22 +39,11 @@ object_integration_test ObjectIntegrationTest.ListObjectsFailure
 object_list_objects_versions_integration_test *
 thread_integration_test ThreadIntegrationTest.Unshared
 
-# `endOffset` and `matchGlob` in listings.
-object_integration_test ObjectIntegrationTest.ListObjectsStartEndOffset
-object_integration_test ObjectIntegrationTest.ListObjectsMatchGlob
-
 # Upload preconditions other than ifGenerationMatch.
 object_insert_preconditions_integration_test *.IfGenerationNotMatch*
 object_insert_preconditions_integration_test *.IfMetageneration*
 object_write_preconditions_integration_test *.IfGenerationNotMatch*
 object_write_preconditions_integration_test *.IfMetageneration*
-
-# Checksums given with a resumable upload.
-object_checksum_integration_test ObjectChecksumIntegrationTest.WriteObjectWithValue*
-object_checksum_integration_test ObjectChecksumIntegrationTest.WriteObjectUploadBadChecksum
-object_checksum_integration_test ObjectChecksumIntegrationTest.WriteObjectWithIncorrectChecksumValue
-object_hash_integration_test ObjectHashIntegrationTest.WriteObjectWithValue*
-object_hash_integration_test ObjectHashIntegrationTest.WriteObjectUploadBadChecksum
 
 # Stored system metadata: contentType, contentEncoding, customTime.
 decompressive_transcoding_integration_test *
@@ -67,9 +56,6 @@ object_parallel_upload_integration_test ObjectParallelUploadIntegrationTest.Para
 object_resumable_parallel_upload_integration_test ObjectResumableParallelUploadIntegrationTest.ResumeParallelUploadFile
 object_resumable_write_integration_test ObjectResumableWriteIntegrationTest.WriteWithContentType
 object_rewrite_integration_test ObjectRewriteIntegrationTest.Copy
-
-# moveTo.
-object_integration_test ObjectIntegrationTest.MoveObject
 
 # Object names that end with `/`.
 object_integration_test ObjectIntegrationTest.ListObjectsIncludeTrailingDelimiter
@@ -91,8 +77,6 @@ unified_credentials_integration_test *
 
 # Pub/Sub notifications.
 notification_integration_test *
-# `fields`: partial responses.
-bucket_integration_test BucketIntegrationTest.GetMetadataFields
 # Preconditions on reading a bucket.
 bucket_integration_test BucketIntegrationTest.GetMetadataIfMetagenerationNotMatchFailure
 # Checking the project ID.

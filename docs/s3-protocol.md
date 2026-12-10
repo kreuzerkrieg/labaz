@@ -75,10 +75,10 @@ Every reply has an `x-amz-request-id` header. Replies to `HEAD` have no body.
 
 | Operation | Request | Notes |
 |---|---|---|
-| PutObject | `PUT /{bucket}/{key}` | `x-amz-meta-*`, `x-amz-tagging` (below), checksums (below), `If-None-Match: *` |
+| PutObject | `PUT /{bucket}/{key}` | `x-amz-meta-*`, `x-amz-tagging` (below), checksums (below), conditions (below) |
 | GetObject | `GET /{bucket}/{key}` | a single `Range: bytes=...`; an unparsable `Range` is ignored, as S3 does; conditions (below) |
 | HeadObject | `HEAD /{bucket}/{key}` | the same headers as GetObject, `Range` and conditions included |
-| DeleteObject | `DELETE /{bucket}/{key}` | 204, also if the key does not exist |
+| DeleteObject | `DELETE /{bucket}/{key}` | 204, also if the key does not exist; `If-Match` (below) |
 | CopyObject | `PUT /{bucket}/{key}` with `x-amz-copy-source` | see below |
 | DeleteObjects | `POST /{bucket}?delete` | see below |
 | GetObjectTagging | `GET /{bucket}/{key}?tagging` | see below |
@@ -104,13 +104,22 @@ object's `ETag` and `Last-Modified`. Entity tags may be listed, `*`, weak
 any of HTTP's three formats, compared at the one-second resolution of
 `Last-Modified`, and a date that does not parse is ignored.
 
-CopyObject copies an object of the same bucket; a source in another bucket,
-or a `versionId` of it, fails with `NotImplemented`. `x-amz-copy-source` is
-`[/]bucket/key`, URL-encoded.
+PutObject, CopyObject and CompleteMultipartUpload take the conditions
+`If-Match` and `If-None-Match` on the key they write, with entity tags as
+above. `If-Match` on a key that does not exist gives `404 NoSuchKey`, and
+otherwise, like `If-None-Match` on a key that exists, `412
+PreconditionFailed` when it fails. The write is conditioned on the version
+the condition held for, so a change of the key in between fails it with
+`412` too. DeleteObject takes `If-Match` alike, but a key that does not
+exist is deleted, as without it.
+
+CopyObject copies an object of any bucket; a `versionId` of it fails with
+`NotImplemented`. `x-amz-copy-source` is `[/]bucket/key`, URL-encoded.
 
 - `x-amz-metadata-directive`: `COPY` (the default) keeps the source's
   `x-amz-meta-*`, ignoring the request's; `REPLACE` takes the request's.
-  Copying an object onto itself requires `REPLACE` (`InvalidRequest`).
+  Copying an object onto itself (the same bucket and key) requires
+  `REPLACE` (`InvalidRequest`).
 - `x-amz-tagging-directive`, likewise: `COPY` keeps the source's tags,
   ignoring `x-amz-tagging`; `REPLACE` takes the request's.
 - The copy is a new single upload, so its `ETag` is the MD5 of its data,
@@ -124,7 +133,7 @@ or a `versionId` of it, fails with `NotImplemented`. `x-amz-copy-source` is
   conditions are, but any of them failing gives `412 PreconditionFailed`.
   If the source changes after they were checked, they are checked again
   against its new version.
-- `If-None-Match: *` applies to the destination.
+- `If-Match` and `If-None-Match` apply to the destination.
 - The reply is a `CopyObjectResult` with `ETag`, `LastModified` and the
   checksum.
 
@@ -132,8 +141,9 @@ DeleteObjects deletes up to 1000 keys as DeleteObject does, so a key that
 does not exist is deleted too. The request needs `Content-MD5` or an
 `x-amz-checksum-<algorithm>` of its body (`InvalidRequest`), which is
 verified (`BadDigest`). A body that does not parse, lists no keys or more
-than 1000 fails with `MalformedXML`; a `VersionId`, `ETag`,
-`LastModifiedTime` or `Size` of an object fails with `NotImplemented`. A key
+than 1000 fails with `MalformedXML`; a `VersionId`, `LastModifiedTime` or
+`Size` of an object fails with `NotImplemented`. An object's `ETag` deletes
+it only if it has that ETag, as DeleteObject's `If-Match` does. A key
 that cannot be deleted (one ending with `/`, or too long) gets an `Error`
 entry of its own in the `DeleteResult`, and the others are deleted still.
 With `Quiet`, only the errors are listed.
@@ -160,7 +170,7 @@ supported and are refused with `InvalidArgument`.
 | CreateMultipartUpload | `POST /{bucket}/{key}?uploads` | `x-amz-meta-*`, `x-amz-tagging`, `x-amz-checksum-algorithm`, `x-amz-checksum-type` (below) |
 | UploadPart | `PUT /{bucket}/{key}?partNumber={n}&uploadId={id}` | part numbers 1 to 10000; checksums as for PutObject; the reply's `ETag` is the part's MD5 |
 | UploadPartCopy | UploadPart's request with `x-amz-copy-source` | see below |
-| CompleteMultipartUpload | `POST /{bucket}/{key}?uploadId={id}` | `If-None-Match: *`, `x-amz-mp-object-size`, `x-amz-checksum-<algorithm>` of the whole object |
+| CompleteMultipartUpload | `POST /{bucket}/{key}?uploadId={id}` | `If-Match`, `If-None-Match`, `x-amz-mp-object-size`, `x-amz-checksum-<algorithm>` of the whole object |
 | AbortMultipartUpload | `DELETE /{bucket}/{key}?uploadId={id}` | 204 |
 | ListParts | `GET /{bucket}/{key}?uploadId={id}` | `max-parts`, `part-number-marker`; a part's `LastModified` is the epoch: the storage does not keep it |
 
@@ -170,8 +180,8 @@ with the listed ETags and checksums (`InvalidPart`), and all but the last
 have at least 5 MiB (`EntityTooSmall`). Parts uploaded but not listed are
 dropped. Completing a completed upload again gives the same reply.
 
-UploadPartCopy makes a part of an object of the same bucket, as CopyObject
-copies one (the source, its conditions, another bucket or version), or of
+UploadPartCopy makes a part of an object of any bucket, as CopyObject
+copies one (the source, its conditions, a version), or of
 `x-amz-copy-source-range: bytes=first-last` of it. Both offsets are
 required, and a range that is not within the source fails with
 `InvalidArgument`. The part has the checksums of its upload. The reply is a
@@ -195,11 +205,11 @@ CRC64NVME.
   FULL_OBJECT`.
 - GetObject and HeadObject with `x-amz-checksum-mode: ENABLED` reply with the
   object's checksum, unless only a range is asked for.
-- A multipart upload's checksum is of S3's default type for its algorithm:
-  `COMPOSITE` (the checksum of the parts' checksums, followed by
-  `-<number of parts>`) for CRC32, CRC32C, SHA1 and SHA256, and
-  `FULL_OBJECT` (of the whole data) for CRC64NVME. Asking for `FULL_OBJECT`
-  with CRC32 or CRC32C fails with `NotImplemented`.
+- A multipart upload's checksum is `COMPOSITE` (the checksum of the parts'
+  checksums, followed by `-<number of parts>`) for CRC32, CRC32C, SHA1 and
+  SHA256, and `FULL_OBJECT` (of the whole data) for CRC64NVME. CRC32 and
+  CRC32C are `FULL_OBJECT` when CreateMultipartUpload asks for it with
+  `x-amz-checksum-type`; their whole-object CRC is combined from the parts'.
 - A part's checksum must be of its upload's algorithm, unless the upload has
   the default one: then a part's checksum of another algorithm is verified,
   but not kept.
@@ -216,10 +226,8 @@ in byte order. Entries have `Key`, `LastModified`, `ETag`, `Size`,
 
 - Signature Version 2, presigned URLs, temporary credentials and aws-chunked
   request bodies.
-- Copying from another bucket.
 - ListMultipartUploads: the storage does not list sessions.
 - Versioning and every other bucket sub-resource.
-- Conditional writes other than `If-None-Match: *`, `response-*` overrides,
-  `partNumber` reads.
+- `response-*` overrides, `partNumber` reads.
 - Stored system metadata: `Content-Type`, `Cache-Control` and the like
   given on PutObject are ignored.

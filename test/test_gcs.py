@@ -267,6 +267,66 @@ def test_resumable_precondition(gcs):
     assert gcs.bucket("bkt").blob("k").download_as_bytes() == b"old"
 
 
+def resumable_session(gcs_url, **resource) -> str:
+    r = requests.post(f"{gcs_url}/upload/storage/v1/b/bkt/o", params={"uploadType": "resumable", "name": "k"},
+                      json=resource)
+    assert r.status_code == 200
+    return r.headers["Location"]
+
+
+@pytest.mark.parametrize("resource, goog_hash, chunks, error", [
+    ({"crc32c": "data"}, None, 2, None),
+    ({"md5Hash": "data"}, None, 1, None),
+    ({}, "crc32c=data,md5=data", 1, None),
+    ({}, "crc32c=data", 2, None),
+    ({"crc32c": "other"}, None, 2, (400, "invalid")),
+    ({}, "md5=other", 1, (400, "invalid")),
+    ({"crc32c": "data"}, "crc32c=other", 1, (400, "invalid")),
+    ({}, "md5=data", 2, None),
+    ({"md5Hash": "data"}, "crc32c=data", 2, None),
+    ({}, "md5=other", 2, (400, "invalid")),
+    ({"md5Hash": "other"}, None, 2, (400, "invalid")),
+])
+def test_resumable_checksums(gcs_url, gcs, resource, goog_hash, chunks, error):
+    """The checksums of the object resource that started the upload, and of
+    the X-Goog-Hash of the request that completes it, are checked before the
+    object is made; a failed check ends the upload."""
+    data = os.urandom(CHUNK + 100)
+    sums = {"md5": b64(digest("md5", data)), "crc32c": b64(digest("crc32c", data))}
+    wrong = {"md5": b64(digest("md5", b"x")), "crc32c": b64(digest("crc32c", b"x"))}
+
+    def value(alg, which):
+        return sums[alg] if which == "data" else wrong[alg]
+    url = resumable_session(gcs_url, **{m: value("md5" if m == "md5Hash" else m, w) for m, w in resource.items()})
+    headers = {}
+    if goog_hash:
+        headers["X-Goog-Hash"] = ",".join(f"{a}={value(a, w)}" for a, w in (h.split("=") for h in goog_hash.split(",")))
+    if chunks == 2:
+        assert put(url, f"bytes 0-{CHUNK - 1}/*", data[:CHUNK]).status_code == 308
+        r = requests.put(url, data=data[CHUNK:], headers=headers | {"Content-Range": f"bytes {CHUNK}-{len(data) - 1}/{len(data)}"})
+    else:
+        r = requests.put(url, data=data, headers=headers | {"Content-Range": f"bytes 0-{len(data) - 1}/{len(data)}"})
+    if error:
+        assert error_of(r) == error
+        assert error_of(put(url, "bytes */*")) == (404, "notFound")
+        assert gcs.bucket("bkt").get_blob("k") is None
+    else:
+        assert r.status_code == 200
+        assert gcs.bucket("bkt").blob("k").download_as_bytes() == data
+
+
+def test_resumable_checksums_client(gcs):
+    blob = gcs.bucket("bkt").blob("k", chunk_size=CHUNK)
+    blob.crc32c = b64(digest("crc32c", b"other"))
+    with pytest.raises(gexc.BadRequest):
+        blob.upload_from_string(os.urandom(RESUMABLE), checksum=None)
+    data = os.urandom(RESUMABLE)
+    blob = gcs.bucket("bkt").blob("k", chunk_size=CHUNK)
+    blob.crc32c = b64(digest("crc32c", data))
+    blob.upload_from_string(data, checksum=None)
+    assert gcs.bucket("bkt").blob("k").download_as_bytes() == data
+
+
 def test_bad_upload_type(gcs_url, gcs):
     r = requests.post(f"{gcs_url}/upload/storage/v1/b/bkt/o", params={"uploadType": "nope", "name": "k"}, data=b"x")
     assert error_of(r) == (400, "invalid")
@@ -301,9 +361,20 @@ def test_copy_to(gcs):
     dst = gcs.bucket("bkt").copy_blob(src, gcs.bucket("bkt"), "dst")
     assert (dst.name, dst.metadata, dst.download_as_bytes()) == ("dst", {"m": "v"}, b"data")
     gcs.create_bucket("other")
-    with pytest.raises(gexc.GoogleAPICallError) as e:
-        gcs.bucket("bkt").copy_blob(src, gcs.bucket("other"), "dst")
-    assert e.value.code == 501
+    dst = gcs.bucket("bkt").copy_blob(src, gcs.bucket("other"), "dst")
+    assert (dst.bucket.name, dst.metadata, dst.download_as_bytes()) == ("other", {"m": "v"}, b"data")
+    assert gcs.bucket("bkt").get_blob("src").download_as_bytes() == b"data"
+    with pytest.raises(gexc.NotFound):
+        gcs.bucket("bkt").copy_blob(src, gcs.bucket("nosuch"), "dst")
+
+
+def test_rewrite_to_another_bucket(gcs):
+    src = gcs.bucket("bkt").blob("src")
+    src.upload_from_string(b"data")
+    gcs.create_bucket("other")
+    dst = gcs.bucket("other").blob("dst")
+    dst.rewrite(src)
+    assert gcs.bucket("other").get_blob("dst").download_as_bytes() == b"data"
 
 
 def test_copy_conditions(gcs):
@@ -319,6 +390,30 @@ def test_copy_conditions(gcs):
             gcs.bucket("bkt").blob("dst").rewrite(src, **conditions)
     with pytest.raises(gexc.NotFound):
         gcs.bucket("bkt").blob("dst").rewrite(gcs.bucket("bkt").blob("nope"))
+
+
+def test_move(gcs):
+    src = gcs.bucket("bkt").blob("src")
+    src.metadata = {"m": "v"}
+    src.upload_from_string(b"data")
+    dst = gcs.bucket("bkt").move_blob(src, "dst", if_source_generation_match=src.generation, if_generation_match=0)
+    assert (dst.name, dst.metadata, dst.download_as_bytes()) == ("dst", {"m": "v"}, b"data")
+    assert gcs.bucket("bkt").get_blob("src") is None
+    with pytest.raises(gexc.NotFound):
+        gcs.bucket("bkt").move_blob(src, "other")
+    with pytest.raises(gexc.BadRequest):
+        gcs.bucket("bkt").move_blob(dst, "dst")
+
+
+def test_move_conditions(gcs):
+    src = gcs.bucket("bkt").blob("src")
+    src.upload_from_string(b"data")
+    gcs.bucket("bkt").blob("dst").upload_from_string(b"old")
+    for conditions in [{"if_source_generation_match": src.generation + 1}, {"if_generation_match": 0}]:
+        with pytest.raises(gexc.PreconditionFailed):
+            gcs.bucket("bkt").move_blob(src, "dst", **conditions)
+    assert gcs.bucket("bkt").get_blob("src").download_as_bytes() == b"data"
+    assert gcs.bucket("bkt").get_blob("dst").download_as_bytes() == b"old"
 
 
 def test_rewrite_token(gcs_url, gcs):
@@ -389,6 +484,37 @@ def test_list_start_offset(gcs):
     assert [b.name for b in gcs.list_blobs("bkt", start_offset="bb")] == ["c"]
 
 
+def test_list_end_offset(gcs):
+    for k in ["a", "b/1", "b/2", "c", "d"]:
+        gcs.bucket("bkt").blob(k).upload_from_string(b"x")
+    assert [b.name for b in gcs.list_blobs("bkt", start_offset="b", end_offset="c")] == ["b/1", "b/2"]
+    it = gcs.list_blobs("bkt", delimiter="/", end_offset="d")
+    assert [b.name for b in it] == ["a", "c"] and it.prefixes == {"b/"}
+
+
+@pytest.mark.parametrize("glob, names", [
+    ("*", ["a.txt", "b.bin"]),
+    ("**", ["a.txt", "b.bin", "d/c.txt", "d/e/f.txt"]),
+    ("*.txt", ["a.txt"]),
+    ("**.txt", ["a.txt", "d/c.txt", "d/e/f.txt"]),
+    ("d/**/*.txt", ["d/c.txt", "d/e/f.txt"]),
+    ("?.bin", ["b.bin"]),
+    ("[a-b].*", ["a.txt", "b.bin"]),
+    ("[!a].*", ["b.bin"]),
+    ("{a,d/c}.txt", ["a.txt", "d/c.txt"]),
+    ("d/{c.txt,e/*}", ["d/c.txt", "d/e/f.txt"]),
+])
+def test_list_match_glob(gcs, glob, names):
+    for k in ["a.txt", "b.bin", "d/c.txt", "d/e/f.txt"]:
+        gcs.bucket("bkt").blob(k).upload_from_string(b"x")
+    assert [b.name for b in gcs.list_blobs("bkt", match_glob=glob)] == names
+
+
+@pytest.mark.parametrize("glob", ["[ab", "{a,b", "{[a,b}", "[z-a]"])
+def test_list_bad_match_glob(gcs_url, gcs, glob):
+    assert error_of(requests.get(f"{gcs_url}/storage/v1/b/bkt/o", params={"matchGlob": glob})) == (400, "invalid")
+
+
 def test_list_reply(gcs_url, gcs):
     r = requests.get(f"{gcs_url}/storage/v1/b/bkt/o")
     assert r.json() == {"kind": "storage#objects"}
@@ -396,14 +522,47 @@ def test_list_reply(gcs_url, gcs):
     assert error_of(requests.get(f"{gcs_url}/storage/v1/b/bkt/o", params={"pageToken": "!"})) == (400, "invalid")
 
 
+# Partial responses
+
+@pytest.mark.parametrize("fields, keys", [
+    ("name,size", {"name", "size"}),
+    ("name,metadata/a", {"name", "metadata"}),
+    ("metadata(b),metadata", {"metadata"}),
+    ("*", None),
+])
+def test_fields(gcs_url, gcs, fields, keys):
+    blob = gcs.bucket("bkt").blob("k")
+    blob.metadata = {"a": "1", "b": "2"}
+    blob.upload_from_string(b"x")
+    full = requests.get(f"{gcs_url}/storage/v1/b/bkt/o/k").json()
+    r = requests.get(f"{gcs_url}/storage/v1/b/bkt/o/k", params={"fields": fields}).json()
+    assert set(r) == (keys if keys is not None else set(full))
+    if "metadata" in r:
+        assert r["metadata"] == ({"a": "1"} if fields == "name,metadata/a" else full["metadata"])
+
+
+def test_fields_of_listing(gcs_url, gcs):
+    for k in ["a", "b"]:
+        gcs.bucket("bkt").blob(k).upload_from_string(b"x")
+    for fields in ["items(name),nextPageToken", "items/name,nextPageToken"]:
+        r = requests.get(f"{gcs_url}/storage/v1/b/bkt/o", params={"fields": fields, "maxResults": "1"}).json()
+        assert r == {"items": [{"name": "a"}], "nextPageToken": r["nextPageToken"]}
+    assert [b.name for b in gcs.list_blobs("bkt", fields="items(name)")] == ["a", "b"]
+
+
+@pytest.mark.parametrize("fields", ["", "a(", "a(b", "a)", "a,", "a//b", "(a)"])
+def test_bad_fields(gcs_url, gcs, fields):
+    """A bad selection fails the request before it does anything."""
+    gcs.bucket("bkt").blob("k").upload_from_string(b"x")
+    assert error_of(requests.delete(f"{gcs_url}/storage/v1/b/bkt/o/k", params={"fields": fields})) == (400, "invalid")
+    assert gcs.bucket("bkt").get_blob("k") is not None
+
+
 # The wire
 
 @pytest.mark.parametrize("method, path, params, body", [
-    ("GET", "/storage/v1/b/bkt/o", {"endOffset": "x"}, None),
     ("GET", "/storage/v1/b/bkt/o", {"versions": "true"}, None),
-    ("GET", "/storage/v1/b/bkt/o", {"matchGlob": "*"}, None),
     ("DELETE", "/storage/v1/b/bkt/o/k", {"ifGenerationNotMatch": "1"}, None),
-    ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "resumable", "name": "k"}, {"md5Hash": "AAAAAAAAAAAAAAAAAAAAAA=="}),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "kmsKeyName": "x"}, None),
     ("POST", "/upload/storage/v1/b/bkt/o", {"uploadType": "media", "name": "k", "ifGenerationNotMatch": "1"}, None),
 ])
