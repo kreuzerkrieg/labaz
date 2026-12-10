@@ -1080,6 +1080,16 @@ def test_auth_failures(auth_url):
     expect_error("SignatureDoesNotMatch", 403, c.list_objects_v2, Bucket="bkt", Prefix="a")
 
 
+@pytest.mark.parametrize("header", ["Content-MD5", "x-amz-meta-a"])
+def test_auth_unsigned_header(auth_url, header):
+    """A header S3 wants signed fails the request when it is sent unsigned,
+    as ScyllaDB's Content-MD5 once was."""
+    c = auth_client(auth_url)
+    after_signing(c, "PutObject", lambda request: request.headers.__setitem__(header, "ndTkYSaMgDT1yFZOFVxnpg=="))
+    expect_error("AccessDenied", 403, c.put_object, Bucket="bkt", Key="k", Body=b"x")
+    assert "Contents" not in s3_client(auth_url).list_objects_v2(Bucket="bkt")
+
+
 def now_amz() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
